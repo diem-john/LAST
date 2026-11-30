@@ -12,11 +12,15 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--case", type=Path, default=ROOT / "data/electrical/ieee33bw_reference.json")
     p.add_argument("--states", type=Path, default=ROOT / "reports/ibtracs/phase_7k/phase_7k_unique_outage_states.csv")
-    p.add_argument("--failed-column", default="failed_branch_ids")
+    p.add_argument("--failed-column", default="representative_failed_branch_ids")
     p.add_argument("--max-switches", type=int, default=3)
     p.add_argument("--output-dir", type=Path, default=ROOT / "reports/ibtracs/phase_8_3a")
     args = p.parse_args()
     case = json.loads(args.case.read_text())
+    ties = [b["branch_id"] for b in case["branch"] if b["status"] in {"open", "normally_open_tie"}]
+    if not ties:
+        p.error("No normally open tie switches detected in reference case")
+    print(f"Detected tie switches: {ties}", flush=True)
     states = pd.read_csv(args.states)
     if args.failed_column not in states:
         p.error(f"Missing failure column; available columns: {list(states.columns)}")
