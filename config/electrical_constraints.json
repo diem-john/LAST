@@ -1,0 +1,17 @@
+{
+  "reference": {
+    "v_min_pu": 0.9,
+    "v_max_pu": 1.1,
+    "normal_rating_mva": 5,
+    "tie_rating_mva": 2,
+    "balance_tolerance_kva": 0.001
+  },
+  "strict": {
+    "v_min_pu": 0.95,
+    "v_max_pu": 1.05,
+    "normal_rating_mva": 5,
+    "tie_rating_mva": 2,
+    "balance_tolerance_kva": 0.001
+  },
+  "rating_provenance": "Illustrative synthetic uniform ratings, not measured or calibrated; sensitivity required."
+}
