@@ -1,0 +1,25 @@
+{
+  "duration_hours": 1,
+  "resources": [
+    {
+      "bus_id": 18,
+      "p_max_kw": 100,
+      "energy_kwh": 200,
+      "s_max_kva": 125,
+      "soc_initial": 0.8,
+      "soc_min": 0.2,
+      "soc_max": 1,
+      "eta_dis": 0.95
+    },
+    {
+      "bus_id": 33,
+      "p_max_kw": 100,
+      "energy_kwh": 200,
+      "s_max_kva": 125,
+      "soc_initial": 0.8,
+      "soc_min": 0.2,
+      "soc_max": 1,
+      "eta_dis": 0.95
+    }
+  ]
+}
