@@ -10,7 +10,7 @@ def evaluate_configuration(case, failed, close=(), open_=()):
     if not (failed | close | open_) <= branches.keys():
         raise ValueError("Unknown branch ID")
     normal = {i for i, b in branches.items() if b["status"] == "closed" and b["in_service"]}
-    ties = {i for i, b in branches.items() if b["status"] == "open"}
+    ties = {i for i, b in branches.items() if b["status"] in {"open", "normally_open_tie"}}
     if close & failed or not close <= ties or not open_ <= normal - failed:
         raise ValueError("Invalid switching action or failed branch closure")
     active = (normal - failed - open_) | close
@@ -55,7 +55,7 @@ def solve_multi_action_exact(case, failed, max_switches=3, allow_sectionalizing=
         i = b["branch_id"]
         if i in failed:
             continue
-        if b["status"] == "open":
+        if b["status"] in {"open", "normally_open_tie"}:
             actions.append(("close", i))
         elif allow_sectionalizing and b["status"] == "closed" and b["in_service"]:
             actions.append(("open", i))
