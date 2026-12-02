@@ -49,7 +49,7 @@ def main():
                     order=sorted(candidates,key=lambda c:energy(bits(c),l,q))
                 elif method=="random":
                     order=list(candidates);np.random.default_rng(seed).shuffle(order)
-                elif method in ("x","xy"):
+                elif method in ("x","xy","xy_broad"):
                     counts,calls=sample(l,q,k,method,seed,a.shots,a.iterations,a.depth,a.target)
                     fraction=sum(v for s,v in counts.items() if s.count("1")==k)/sum(counts.values())
                     unique={tuple(i for i in range(m) if s[i]=="1") for s in counts if s.count("1")==k}
@@ -65,7 +65,7 @@ def main():
                 elapsed=time.perf_counter()-start
                 rows.append(dict(state=state,profile=profile,budget=k,seed=seed,method=method,qubits=n,setup_seconds=setup,
                     search_seconds=elapsed,total_seconds=setup+elapsed,attempts=attempts,feasible_candidates=feasible,
-                    cardinality_shot_fraction=fraction,quantum_sample_calls=calls,restored_kw=None if best is None else best["served_kw"]-baseline,
+                    cardinality_shot_fraction=fraction,quantum_sample_calls=calls,unique_decoded_candidates=len(order),available_candidates=len(candidates),restored_kw=None if best is None else best["served_kw"]-baseline,
                     solution=json.dumps(best)))
                 pd.DataFrame(rows).to_csv(a.output_dir/"results.csv",index=False)
                 print(state,profile,k,seed,method,rows[-1]["restored_kw"],elapsed,flush=True)
