@@ -12,11 +12,28 @@ def sample(l,q,k,method,seed,shots=2048,iterations=60,depth=1,target="nvidia"):
     h,j=ising(ll,qq)
     edges=[(a,b) for a in range(n) for b in range(a+1,n) if abs(j[a,b])>1e-12]
     mixer=[(a,a+1) for a in range(n-1)]+([(n-1,0)] if n>2 else [])
+    if method not in {"x","xy","xy_broad"}:
+        raise ValueError("Unknown mixer")
+    if method=="xy_broad":
+        mixer=[(a,b) for a in range(n) for b in range(a+1,n)]
     kernel,theta=cudaq.make_kernel(list)
     qs=kernel.qalloc(n)
     for a in range(n):
         if method=="x":kernel.h(qs[a])
         elif a>=n-k:kernel.x(qs[a])
+    def exchange(a,b,angle):
+        # XX then YY, each exp(-i beta P/2).
+        for u in (a,b):kernel.h(qs[u])
+        kernel.cx(qs[a],qs[b]);kernel.rz(angle,qs[b]);kernel.cx(qs[a],qs[b])
+        for u in (a,b):kernel.h(qs[u])
+        for u in (a,b):kernel.rx(np.pi/2,qs[u])
+        kernel.cx(qs[a],qs[b]);kernel.rz(angle,qs[b]);kernel.cx(qs[a],qs[b])
+        for u in (a,b):kernel.rx(-np.pi/2,qs[u])
+    if method=="xy_broad":
+        # Prepare a nontrivial fixed-cardinality superposition before the cost layer.
+        for a in range(n-k):
+            for b in range(n-k,n):
+                exchange(a,b,float(np.pi/4))
     for d in range(depth):
         for a in range(n):
             kernel.rz(theta[2*d]*float(2*h[a]),qs[a])
@@ -24,15 +41,9 @@ def sample(l,q,k,method,seed,shots=2048,iterations=60,depth=1,target="nvidia"):
             kernel.cx(qs[a],qs[b]);kernel.rz(theta[2*d]*float(2*j[a,b]),qs[b]);kernel.cx(qs[a],qs[b])
         for a in range(n) if method=="x" else []:
             kernel.rx(theta[2*d+1]*2.,qs[a])
-        if method=="xy":
+        if method!="x":
             for a,b in mixer:
-                # XX then YY, each exp(-i beta P/2).
-                for u in (a,b):kernel.h(qs[u])
-                kernel.cx(qs[a],qs[b]);kernel.rz(theta[2*d+1],qs[b]);kernel.cx(qs[a],qs[b])
-                for u in (a,b):kernel.h(qs[u])
-                for u in (a,b):kernel.rx(np.pi/2,qs[u])
-                kernel.cx(qs[a],qs[b]);kernel.rz(theta[2*d+1],qs[b]);kernel.cx(qs[a],qs[b])
-                for u in (a,b):kernel.rx(-np.pi/2,qs[u])
+                exchange(a,b,theta[2*d+1])
     kernel.mz(qs)
     calls=0
     def draw(t):
