@@ -6,7 +6,7 @@ from grid.multi_action_restoration import evaluate_configuration
 from grid.island_restoration import components
 from grid.bess_dispatch import discharge_limit
 
-def build(case,failed,resources,hours,budget,max_actions=10):
+def build(case,failed,resources,hours,budget,max_actions=10,required=()):
     universe=actions(case,failed)
     buses={b["bus_id"]:b["p_kw"] for b in case["bus"]}
     def score(a):
@@ -20,7 +20,11 @@ def build(case,failed,resources,hours,budget,max_actions=10):
     rank={a:singles[a] for a in universe}
     for (a,b),v in pairs.items():
         rank[a]=max(rank[a],v);rank[b]=max(rank[b],v)
-    selected=sorted(universe,key=lambda a:(a[0]!="close",-rank[a],a))[:max_actions]
+    required=sorted(set(map(tuple,required)))
+    if not set(required)<=set(universe) or len(required)>max_actions:
+        raise ValueError('Incumbent actions must fit in the shortlist')
+    # Prioritize feasible-incumbent actions, then remaining ties and topology-ranked actions.
+    selected=required+[a for a in sorted(universe,key=lambda a:(a[0]!='close',-rank[a],a)) if a not in required][:max_actions-len(required)]
     base=score([])
     # K dummy variables allow any cardinality <= K.
     n=len(selected)+budget
