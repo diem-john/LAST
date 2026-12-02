@@ -38,7 +38,8 @@ def sample(l,q,k,method,seed,shots=2048,iterations=60,depth=1,target="nvidia"):
     def draw(t):
         nonlocal calls
         calls+=1
-        return dict(cudaq.sample(kernel,list(map(float,t)),shots_count=shots))
+        result = cudaq.sample(kernel,list(map(float,t)),shots_count=shots)
+        return {str(bitstring): int(result.count(bitstring)) for bitstring in result}
     def objective(t):
         counts=draw(t)
         return sum(c*energy([int(v) for v in s],ll,qq) for s,c in counts.items())/sum(counts.values())
