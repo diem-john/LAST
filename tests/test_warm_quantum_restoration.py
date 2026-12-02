@@ -28,3 +28,23 @@ def test_improvement():
     best,trace=refine([(),(0,)],(),incumbent,
         lambda c:{"served_kw":150,"actions":list(c)}, {():0,(0,):-1},"greedy",1,42)
     assert best["served_kw"]==150 and trace[0]["improved"]
+
+
+def test_cudaq_warm_cardinality():
+    import os
+    if os.environ.get("RUN_CUDAQ_INTEGRATION")!="1":
+        pytest.skip("Set RUN_CUDAQ_INTEGRATION=1 to exercise CUDA-Q")
+    cudaq=pytest.importorskip("cudaq")
+    from grid.accelerated_qaoa import sample
+    target=os.environ.get("CUDAQ_TEST_TARGET","nvidia")
+    cudaq.set_target(target)
+    kernel=cudaq.make_kernel()
+    q=kernel.qalloc(4)
+    kernel.x(q[0]);kernel.x(q[2]);kernel.mz(q)
+    result=cudaq.sample(kernel,shots_count=16)
+    assert set(result)=={"1010"}, "Unexpected measurement bit ordering"
+    counts,calls=sample(np.array([-1.,.2,.3,0.,0.]),np.zeros((5,5)),2,
+        "xy_warm",42,shots=128,iterations=10,depth=1,target=target,
+        initial_bits=[1,0,0,1,0])
+    assert sum(counts.values())==128 and calls>0
+    assert all(s.count("1")==2 for s in counts)
