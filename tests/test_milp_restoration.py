@@ -65,7 +65,7 @@ def test_grid_milp_rejects_cycle_even_if_no_load_shed(feeder):
 
 def test_grid_forming_bess_can_supply_island(feeder):
     resource = dict(bus_id=3, grid_forming=True, p_max_kw=100., energy_kwh=200.,
-                    s_max_kva=125., soc_initial=.8, soc_min=.2, eta_dis=.95)
+                    s_max_kva=125., soc_initial=.8, soc_min=.2, soc_max=1., eta_dis=.95)
     # Exclude tie closure by omitting it; open branch 1 only.
     model, x = grid_model(feeder, [2], [("open", 1)], LIMITS, [resource], 2, 1)
     result = model.solve(10)
