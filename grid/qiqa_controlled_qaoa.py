@@ -1,5 +1,7 @@
 """Controlled QIQA ablations; original accelerated_qaoa remains unchanged."""
 import time
+from collections import Counter
+from grid.qiqa_progress import progress_bar, shot_batches
 from itertools import combinations
 import numpy as np
 from scipy.optimize import minimize
@@ -55,7 +57,8 @@ def decode_rank(counts, m, k, rank):
 
 def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
                       iterations=60, depth=1, target="nvidia", penalty_scale=1.,
-                      initial_bits=None, noise_rates=(), noise_shots=None, noise_target=None):
+                      initial_bits=None, noise_rates=(), noise_shots=None, noise_target=None,
+                      progress=False, noise_chunk_size=None):
     """Exact same gate conventions as original sampler; independent mixer/preparation.
     Timings are wall clock on the selected backend, not projected QPU times.
     """
@@ -117,13 +120,20 @@ def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
         ts=time.perf_counter()
         counts=draw(t)
         objective_sample_seconds+=time.perf_counter()-ts
-        return sum(c*energy([int(v) for v in s],ll,qq) for s,c in counts.items())/shots
+        value=sum(c*energy([int(v) for v in s],ll,qq) for s,c in counts.items())/shots
+        opt_bar.update(1)
+        opt_bar.set_postfix_str(f'E={value:.4f}',refresh=False)
+        return value
     start=time.perf_counter()
-    opt=minimize(objective,np.random.default_rng(seed).uniform(.1,1.,2*depth),
-                 method="COBYLA",options={"maxiter":iterations})
+    with progress_bar(iterations,f"{mixer} COBYLA (max)",enabled=progress,position=2,unit="eval") as opt_bar:
+        opt=minimize(objective,np.random.default_rng(seed).uniform(.1,1.,2*depth),
+                     method="COBYLA",options={"maxiter":iterations})
+        opt_bar.set_postfix_str(f"finished: {opt.nfev} evaluations",refresh=True)
     optimization_seconds=time.perf_counter()-start
     start=time.perf_counter()
-    counts=draw(opt.x)
+    with progress_bar(1,f"{mixer} ideal final sample",enabled=progress,position=2,unit="call") as bar:
+        counts=draw(opt.x)
+        bar.update()
     final_sample_seconds=time.perf_counter()-start
     # Source-level counts, before native compilation/routing; XX+YY uses four CX.
     # Gate schedule depth upper bound treats every primitive gate as serial.
@@ -152,11 +162,22 @@ def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
                 noise.add_all_qubit_channel(gate,cudaq.AmplitudeDampingChannel(rate))
         else: raise ValueError(model)
         ts=time.perf_counter()
-        result=cudaq.sample(kernel,list(map(float,opt.x)),shots_count=ns,**({"noise_model":noise} if rate>0 else {}))
-        nc={str(v):int(result.count(v)) for v in result}
-        if sum(nc.values())!=ns or any(len(v)!=n or set(v)-{"0","1"} for v in nc):
-            raise RuntimeError("Unexpected noisy measurement result")
-        noisy.append(dict(model=model,rate=rate,counts=nc,seconds=time.perf_counter()-ts,execution_target=execution_target))
+        nc=Counter()
+        batches=0
+        label=f"{mixer} {model} p={rate:g}" if rate else f"{mixer} zero-error reference"
+        # Do not reseed between batches; preserve the configured shot total.
+        # Chunking changes call boundaries and possibly the RNG stream, not the noise model.
+        with progress_bar(ns,label,enabled=progress,position=2,unit="shot") as bar:
+            for batch in shot_batches(ns,noise_chunk_size if rate>0 else None):
+                result=cudaq.sample(kernel,list(map(float,opt.x)),shots_count=batch,**({"noise_model":noise} if rate>0 else {}))
+                partial={str(v):int(result.count(v)) for v in result}
+                if sum(partial.values())!=batch or any(len(v)!=n or set(v)-{"0","1"} for v in partial):
+                    raise RuntimeError("Unexpected noisy measurement result")
+                nc.update(partial)
+                batches+=1
+                bar.update(batch)
+        noisy.append(dict(model=model,rate=rate,counts=dict(nc),seconds=time.perf_counter()-ts,
+                          execution_target=execution_target,sample_batches=batches))
     extra=dict(noisy=noisy,optimized_angles=list(map(float,opt.x)),optimization_target=target,noise_target=execution_target) if noise_rates else {}
     return counts,dict(backend_seconds=backend_seconds,kernel_build_seconds=build_seconds,
         optimization_seconds=optimization_seconds,objective_sample_seconds=objective_sample_seconds,
