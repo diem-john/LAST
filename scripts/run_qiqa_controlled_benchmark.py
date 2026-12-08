@@ -51,6 +51,8 @@ def variants(suite, depths, scales):
                 [("x","uniform"),("x","broad"),("complete","broad")]]
     if suite=="penalty":
         return [("x","uniform",d,s) for d in depths for s in scales]
+    if suite=="sb":
+        return [("sb","independent",1,s) for s in scales]
     if suite=="warm":
         return [(mix,"warm",d,1.) for d in depths for mix in ("complete","ring")]
     raise ValueError(suite)
@@ -80,7 +82,7 @@ def summarize(frame, strata=False):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--suite",choices=["controlled","penalty","warm"],default="controlled")
+    p.add_argument("--suite",choices=["controlled","penalty","warm","sb"],default="controlled")
     p.add_argument("--states",nargs="+",default=["all"])
     p.add_argument("--profiles",nargs="+",choices=["reference","strict"],default=["reference","strict"])
     p.add_argument("--budgets",nargs="+",type=int,default=[2,4])
@@ -93,8 +95,9 @@ def main():
     p.add_argument("--iterations",type=int,default=60)
     p.add_argument("--target",default="nvidia")
     p.add_argument("--output-dir",type=Path,required=True)
+    p.add_argument("--sb-steps",type=int,default=100)
     a=p.parse_args()
-    if a.evaluations is None: a.evaluations=10 if a.suite=="warm" else 20
+    if a.evaluations is None: a.evaluations=10 if a.suite in ("warm","sb") else 20
     if min(a.budgets)<1 or max(a.budgets)>4 or a.max_actions<max(a.budgets) or min(a.depths)<1 or a.iterations<2*max(a.depths)+2 or min(a.penalty_scales)<=0 or a.evaluations<1 or a.shots<1:
         p.error("Invalid switching, optimizer or sampling configuration")
     out=a.output_dir
@@ -113,18 +116,19 @@ def main():
     expected=len(states)*len(a.profiles)*len(a.budgets)*len(a.seeds)*len(configs)
     manifest=dict(vars(a),status="running",expected_trials=expected,environment=environment(a.target),
         timing="Shared seed and setup (including exhaustive diagnostic rank enumeration) charged to each method. QUBO build and rank enumeration also timed separately. Optimization includes objective sampling. First sample may include compilation; no separate native compile timing claimed.",
-        note="Penalty sweep is sensitivity, not held-out tuned evaluation. Gate counts source-level, not transpiled. Surrogate optimum is not AC optimum.")
+        note="Penalty sweep is sensitivity, not held-out tuned evaluation. Gate counts source-level, not transpiled. Surrogate optimum is not AC optimum. For SB, shots means terminal agents, not quantum shots; solver_seconds is CPU SB runtime, quantum_seconds is empty. SB uses independent initial particles and shared retained electrical incumbent.")
     def write_manifest():
         (out/"manifest.json").write_text(json.dumps(manifest,default=str,indent=2))
     write_manifest()
     # Warm up and verify register bit order before measured trials.
-    import cudaq
-    cudaq.set_target(a.target)
-    kernel=cudaq.make_kernel()
-    qubits=kernel.qalloc(4)
-    kernel.x(qubits[0]);kernel.x(qubits[2]);kernel.mz(qubits)
-    if set(cudaq.sample(kernel,shots_count=16))!={"1010"}:
-        raise RuntimeError("Unexpected CUDA-Q bit ordering")
+    if a.suite!="sb":
+        import cudaq
+        cudaq.set_target(a.target)
+        kernel=cudaq.make_kernel()
+        qubits=kernel.qalloc(4)
+        kernel.x(qubits[0]);kernel.x(qubits[2]);kernel.mz(qubits)
+        if set(cudaq.sample(kernel,shots_count=16))!={"1010"}:
+            raise RuntimeError("Unexpected CUDA-Q bit ordering")
     rows=[]
     for row in states:
         state=str(row["outage_state_id"])
@@ -135,7 +139,7 @@ def main():
             start=time.perf_counter()
             initial_actions=[]
             incumbent=None
-            if a.suite=="warm":
+            if a.suite in ("warm","sb"):
                 base=solve_physics_constrained(case,failed,limits,max_switches=min(2,k))
                 if not base["electrical_feasible"]: raise RuntimeError(f"No feasible seed: {state} {profile} K={k}")
                 initial_actions=[("close",i) for i in base["closed_tie_ids"]]+[("open",i) for i in base["opened_sectionalizing_ids"]]
@@ -157,8 +161,13 @@ def main():
             setup=time.perf_counter()-start
             for seed,(mix,init,d,scale) in itertools.product(a.seeds,configs):
                 start=time.perf_counter()
-                counts,stats=sample_controlled(l,q,k,mix,init,seed,a.shots,a.iterations,d,a.target,scale,
-                      initial_bits=encode(initial,m,k).tolist() if init=="warm" else None)
+                if mix=="sb":
+                    from grid.qiqa_simulated_bifurcation import sample_sb
+                    counts=sample_sb(l,q,k,seed,agents=a.shots,steps=a.sb_steps,scale=scale)
+                    stats=dict(sb_agents=a.shots,sb_steps=a.sb_steps,quantum_sample_calls=0)
+                else:
+                    counts,stats=sample_controlled(l,q,k,mix,init,seed,a.shots,a.iterations,d,a.target,scale,
+                          initial_bits=encode(initial,m,k).tolist() if init=="warm" else None)
                 quantum_seconds=time.perf_counter()-start
                 start=time.perf_counter()
                 fraction,order=decode_rank(counts,m,k,rank)
@@ -180,7 +189,7 @@ def main():
                 rows.append(dict(state=state,profile=profile,budget=k,seed=seed,mixer=mix,initialization=init,
                     depth=d,penalty_scale=scale,shots=a.shots,qubits=m+k,seed_seconds=seed_seconds,setup_seconds=setup,
                     qubo_build_seconds=qubo_build_seconds,diagnostic_rank_seconds=diagnostic_rank_seconds,
-                    quantum_seconds=quantum_seconds,decode_seconds=decode_seconds,evaluation_seconds=eval_seconds,
+                    quantum_seconds=quantum_seconds if mix!="sb" else None,solver_seconds=quantum_seconds,decode_seconds=decode_seconds,evaluation_seconds=eval_seconds,
                     total_seconds=seed_seconds+setup+quantum_seconds+decode_seconds+eval_seconds,
                     cardinality_shot_fraction=fraction,valid_shots=sum(v for s,v in counts.items() if s.count("1")==k),
                     available_candidates=len(candidates),unique_decoded_candidates=len(order),
