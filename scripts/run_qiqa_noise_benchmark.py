@@ -16,26 +16,27 @@ def noise_smoke(target):
     import cudaq
     cudaq.set_target(target)
     cudaq.set_random_seed(42)
-    # A deterministic bit-order test and a channel-activation test.
+    # Verify bit order and nontrivial channel activation at interior probabilities.
     kernel=cudaq.make_kernel()
     q=kernel.qalloc(2)
     kernel.x(q[0]);kernel.mz(q)
     assert set(cudaq.sample(kernel,shots_count=32))=={"10"}
     model=cudaq.NoiseModel()
-    model.add_all_qubit_channel("x",cudaq.AmplitudeDampingChannel(1.))
+    model.add_all_qubit_channel("x",cudaq.AmplitudeDampingChannel(.5))
     try:
-        damped=cudaq.sample(kernel,shots_count=32,noise_model=model)
+        damped=cudaq.sample(kernel,shots_count=256,noise_model=model)
     except ValueError as exc:
-        raise RuntimeError(f"Noisy backend {target} failed; CUDAQ_BATCH_SIZE={os.environ.get('CUDAQ_BATCH_SIZE')}. Retry in a fresh process with CUDAQ_BATCH_SIZE=1 or use density-matrix-cpu.") from exc
-    assert set(damped)=={"00"}, "Amplitude damping inactive"
+        raise RuntimeError(f"Noisy backend {target} failed; CUDAQ_BATCH_SIZE={os.environ.get('CUDAQ_BATCH_SIZE')}. Test tensornet-mps or density-matrix-cpu in a fresh process.") from exc
+    assert set(damped)=={"00","10"}, "Amplitude damping inactive or invalid bit order"
+    assert .30<=damped.count("00")/256<=.70, "Amplitude damping inconsistent with p=0.5"
     kernel=cudaq.make_kernel()
     q=kernel.qalloc(2)
     kernel.x(q[0]);kernel.cx(q[0],q[1]);kernel.mz(q)
     assert set(cudaq.sample(kernel,shots_count=32))=={"11"}
     model=cudaq.NoiseModel()
-    model.add_all_qubit_channel("x",cudaq.Depolarization2(1.),1)
+    model.add_all_qubit_channel("x",cudaq.Depolarization2(.5),1)
     counts=cudaq.sample(kernel,shots_count=128,noise_model=model)
-    assert len(set(counts))>1, "Controlled-X depolarization inactive"
+    assert len(set(counts))>1 and .10<=1-counts.count("11")/128<=.80, "Controlled-X depolarization inactive or inconsistent"
 
 
 def main():
@@ -50,7 +51,8 @@ def main():
     p.add_argument("--noise-shots",type=int,default=512)
     p.add_argument("--iterations",type=int,default=60)
     p.add_argument("--evaluations",type=int,default=10)
-    p.add_argument("--target",default="nvidia")
+    p.add_argument("--target",default="nvidia",help="Ideal optimization backend")
+    p.add_argument("--noise-target",choices=["nvidia","tensornet-mps","density-matrix-cpu"],default=None,help="Fixed-angle execution backend (including zero-error baseline)")
     p.add_argument("--output-dir",type=Path,required=True)
     a=p.parse_args()
     if any(not 0<r<1 for r in a.rates) or a.noise_shots<1 or any(k not in (2,4) for k in a.budgets):
@@ -60,8 +62,9 @@ def main():
     if (out/"manifest.json").exists() or (out/"results.csv").exists():
         p.error("Use fresh output directory")
     # Set before CUDA-Q import. Override explicitly to test batched execution.
-    if a.target=="nvidia": os.environ.setdefault("CUDAQ_BATCH_SIZE","1")
-    noise_smoke(a.target)
+    a.noise_target=a.noise_target or a.target
+    if a.noise_target=="nvidia": os.environ.setdefault("CUDAQ_BATCH_SIZE","1")
+    noise_smoke(a.noise_target)
     case=json.loads((ROOT/"data/electrical/ieee33bw_reference.json").read_text())
     profiles=json.loads((ROOT/"config/electrical_constraints.json").read_text())
     resources=[dict(r,grid_forming=True) for r in json.loads((ROOT/"config/bess_resources.json").read_text())["resources"]]
@@ -73,6 +76,8 @@ def main():
     expected=len(states)*len(a.profiles)*len(a.budgets)*len(a.seeds)*len(a.mixers)*(1+len(rates))
     manifest=dict(vars(a),status="running",expected_trials=expected,environment=environment(a.target),
         trajectory_batch_size=os.environ.get("CUDAQ_BATCH_SIZE"),
+        optimization_target=a.target,execution_target=a.noise_target,
+        backend_note="Same fixed-angle execution backend for both architectures and all error rates; sample time is simulator time, not hardware latency.",
         channels={"depolarization2":"after every CX (two-qubit Kraus channel)",
                   "amplitude_damping":"after H, RX and uncontrolled X only; no idle/readout noise"},
         protocol="p=1 ideal optimization once per key and mixer; resample fixed optimized angles with noise; no noisy retraining; all reported final runs use noise_shots (including zero-error baseline); sampled candidates deduplicated and incumbent retained")
@@ -99,7 +104,7 @@ def main():
                 # channel is explicitly sampled with the same fixed parameters.
                 _,stats=sample_controlled(l,q,k,mix,"warm",seed,a.shots,a.iterations,1,a.target,1.,
                     initial_bits=encode(initial,m,k).tolist(),
-                    noise_rates=[("depolarization2",0.)]+rates,noise_shots=a.noise_shots)
+                    noise_rates=[("depolarization2",0.)]+rates,noise_shots=a.noise_shots,noise_target=a.noise_target)
                 for record in stats["noisy"]:
                     counts=record["counts"]
                     fraction,order=decode_rank(counts,m,k,rank)
@@ -111,6 +116,7 @@ def main():
                             feasible+=1
                             if quality(x)>quality(best): best=x
                     rows.append(dict(state=state,profile=profile,budget=k,seed=seed,mixer=mix,
+                        optimization_target=a.target,execution_target=record["execution_target"],
                         noise_model="ideal" if record["rate"]==0 else record["model"],rate=record["rate"],
                         shots=sum(counts.values()),valid_shots=sum(v for s,v in counts.items() if s.count("1")==k),
                         cardinality_shot_fraction=fraction,unique_candidates=len(order),
