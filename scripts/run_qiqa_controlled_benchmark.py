@@ -10,6 +10,7 @@ import subprocess
 import time
 from importlib.metadata import version, PackageNotFoundError
 from pathlib import Path
+from grid.qiqa_progress import progress_bar
 import numpy as np
 import pandas as pd
 from grid.accelerated_qubo import build, energy
@@ -99,6 +100,7 @@ def main():
     p.add_argument("--target",default="nvidia")
     p.add_argument("--output-dir",type=Path,required=True)
     p.add_argument("--sb-steps",type=int,default=100)
+    p.add_argument('--no-progress',action='store_true',help='Disable tqdm and retain per-record logging')
     a=p.parse_args()
     if a.evaluations is None: a.evaluations=10 if a.suite in ("warm","sb") else 20
     if min(a.budgets)<1 or max(a.budgets)>4 or a.max_actions<max(a.budgets) or min(a.depths)<1 or a.iterations<2*max(a.depths)+2 or min(a.penalty_scales)<=0 or a.evaluations<1 or a.shots<1 or a.sb_steps<1:
@@ -133,11 +135,13 @@ def main():
         if set(cudaq.sample(kernel,shots_count=16))!={"1010"}:
             raise RuntimeError("Unexpected CUDA-Q bit ordering")
     rows=[]
+    overall=progress_bar(expected,f"{a.suite} benchmark",enabled=not a.no_progress,position=0,unit="record",leave=True)
     for row in states:
         state=str(row["outage_state_id"])
         failed=json.loads(row["representative_failed_branch_ids"])
         baseline=evaluate_configuration(case,failed)["energized_load_kw"]
         for profile,k in itertools.product(a.profiles,a.budgets):
+            overall.set_postfix_str(f"{state} {profile} K={k}: preparing incumbent",refresh=True)
             limits=profiles[profile]
             start=time.perf_counter()
             initial_actions=[]
@@ -150,6 +154,7 @@ def main():
                 if incumbent is None: raise RuntimeError("Seed failed joint evaluation")
             seed_seconds=time.perf_counter()-start if incumbent is not None else 0.
             start=time.perf_counter()
+            overall.set_postfix_str(f"{state} {profile} K={k}: building QUBO",refresh=True)
             selected,l,q=build(case,failed,resources,1,k,a.max_actions,required=initial_actions)
             qubo_build_seconds=time.perf_counter()-start
             diagnostic_start=time.perf_counter()
@@ -163,14 +168,15 @@ def main():
             diagnostic_rank_seconds=time.perf_counter()-diagnostic_start
             setup=time.perf_counter()-start
             for seed,(mix,init,d,scale) in itertools.product(a.seeds,configs):
+                overall.set_postfix_str(f"{state} {profile} K={k} {mix}/{init} seed={seed} p={d} scale={scale}",refresh=True)
                 start=time.perf_counter()
                 if mix=="sb":
                     from grid.qiqa_simulated_bifurcation import sample_sb
-                    counts=sample_sb(l,q,k,seed,agents=a.shots,steps=a.sb_steps,scale=scale)
+                    counts=sample_sb(l,q,k,seed,agents=a.shots,steps=a.sb_steps,scale=scale,progress=not a.no_progress)
                     stats=dict(sb_agents=a.shots,sb_steps=a.sb_steps,quantum_sample_calls=0)
                 else:
                     counts,stats=sample_controlled(l,q,k,mix,init,seed,a.shots,a.iterations,d,a.target,scale,
-                          initial_bits=encode(initial,m,k).tolist() if init=="warm" else None)
+                          initial_bits=encode(initial,m,k).tolist() if init=="warm" else None,progress=not a.no_progress)
                 quantum_seconds=time.perf_counter()-start
                 start=time.perf_counter()
                 fraction,order=decode_rank(counts,m,k,rank)
@@ -181,13 +187,15 @@ def main():
                 best=incumbent
                 trace=[]
                 start=time.perf_counter()
-                for c in proposals:
-                    x=evaluate_joint(case,failed,[selected[i] for i in c],limits,resources,1,steps=20)
-                    if x is not None and (best is None or (x["served_kw"],-len(x["actions"]))>(best["served_kw"],-len(best["actions"]))):
-                        best=x
-                    trace.append(dict(candidate=list(c),feasible=x is not None,
-                          served_kw=None if x is None else x["served_kw"],
-                          best_kw=None if best is None else best["served_kw"]))
+                with progress_bar(len(proposals),f"{mix} electrical checks",enabled=not a.no_progress,position=2,unit="candidate") as bar:
+                    for c in proposals:
+                        x=evaluate_joint(case,failed,[selected[i] for i in c],limits,resources,1,steps=20)
+                        if x is not None and (best is None or (x["served_kw"],-len(x["actions"]))>(best["served_kw"],-len(best["actions"]))):
+                            best=x
+                        trace.append(dict(candidate=list(c),feasible=x is not None,
+                              served_kw=None if x is None else x["served_kw"],
+                              best_kw=None if best is None else best["served_kw"]))
+                        bar.update()
                 eval_seconds=time.perf_counter()-start
                 rows.append(dict(state=state,profile=profile,budget=k,seed=seed,mixer=mix,initialization=init,
                     depth=d,penalty_scale=scale,shots=a.shots,qubits=m+k,seed_seconds=seed_seconds,setup_seconds=setup,
@@ -210,7 +218,9 @@ def main():
                 frame=pd.DataFrame(rows)
                 frame.to_csv(out/"results.tmp",index=False)
                 (out/"results.tmp").replace(out/"results.csv")
-                print(f"{len(rows)}/{expected} {state} {profile} K={k} seed={seed} {mix}/{init} p={d} scale={scale} valid={fraction:.3f}",flush=True)
+                overall.update()
+                if a.no_progress: print(f"{len(rows)}/{expected} {state} {profile} K={k} seed={seed} {mix}/{init} p={d} scale={scale} valid={fraction:.3f}",flush=True)
+    overall.close()
     summarize(pd.DataFrame(rows)).to_csv(out/"summary.csv",index=False)
     summarize(pd.DataFrame(rows),strata=True).to_csv(out/"summary_by_stratum.csv",index=False)
     manifest.update(status="complete",completed_trials=len(rows))
