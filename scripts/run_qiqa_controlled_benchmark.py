@@ -56,8 +56,11 @@ def variants(suite, depths, scales):
     raise ValueError(suite)
 
 
-def summarize(frame):
-    keys=["mixer","initialization","depth","penalty_scale"]
+def summarize(frame, strata=False):
+    frame=frame.copy()
+    for col in ("restored_kw","gain_kw"):
+        frame[col]=pd.to_numeric(frame[col],errors="raise")
+    keys=(["profile","budget"] if strata else [])+["mixer","initialization","depth","penalty_scale"]
     data=frame.groupby(keys,dropna=False).agg(
         trials=("state","size"),
         valid_shot_mean=("cardinality_shot_fraction","mean"),
@@ -109,7 +112,7 @@ def main():
     configs=variants(a.suite,a.depths,a.penalty_scales)
     expected=len(states)*len(a.profiles)*len(a.budgets)*len(a.seeds)*len(configs)
     manifest=dict(vars(a),status="running",expected_trials=expected,environment=environment(a.target),
-        timing="Shared seed and setup charged to each method. Optimization includes objective sampling. First sample may include compilation; no separate native compile timing claimed.",
+        timing="Shared seed and setup (including exhaustive diagnostic rank enumeration) charged to each method. QUBO build and rank enumeration also timed separately. Optimization includes objective sampling. First sample may include compilation; no separate native compile timing claimed.",
         note="Penalty sweep is sensitivity, not held-out tuned evaluation. Gate counts source-level, not transpiled. Surrogate optimum is not AC optimum.")
     def write_manifest():
         (out/"manifest.json").write_text(json.dumps(manifest,default=str,indent=2))
@@ -141,6 +144,8 @@ def main():
             seed_seconds=time.perf_counter()-start if incumbent is not None else 0.
             start=time.perf_counter()
             selected,l,q=build(case,failed,resources,1,k,a.max_actions,required=initial_actions)
+            qubo_build_seconds=time.perf_counter()-start
+            diagnostic_start=time.perf_counter()
             m=len(selected)
             initial=tuple(sorted(selected.index(x) for x in initial_actions))
             candidates=[c for j in range(min(k,m)+1) for c in itertools.combinations(range(m),j)]
@@ -148,6 +153,7 @@ def main():
             optimum=min(rank.values())
             classical_order=sorted((c for c in candidates if incumbent is None or c!=initial),key=lambda c:(rank[c],c))
             classical_top=classical_order[:a.evaluations]
+            diagnostic_rank_seconds=time.perf_counter()-diagnostic_start
             setup=time.perf_counter()-start
             for seed,(mix,init,d,scale) in itertools.product(a.seeds,configs):
                 start=time.perf_counter()
@@ -173,6 +179,7 @@ def main():
                 eval_seconds=time.perf_counter()-start
                 rows.append(dict(state=state,profile=profile,budget=k,seed=seed,mixer=mix,initialization=init,
                     depth=d,penalty_scale=scale,shots=a.shots,qubits=m+k,seed_seconds=seed_seconds,setup_seconds=setup,
+                    qubo_build_seconds=qubo_build_seconds,diagnostic_rank_seconds=diagnostic_rank_seconds,
                     quantum_seconds=quantum_seconds,decode_seconds=decode_seconds,evaluation_seconds=eval_seconds,
                     total_seconds=seed_seconds+setup+quantum_seconds+decode_seconds+eval_seconds,
                     cardinality_shot_fraction=fraction,valid_shots=sum(v for s,v in counts.items() if s.count("1")==k),
@@ -193,6 +200,7 @@ def main():
                 (out/"results.tmp").replace(out/"results.csv")
                 print(f"{len(rows)}/{expected} {state} {profile} K={k} seed={seed} {mix}/{init} p={d} scale={scale} valid={fraction:.3f}",flush=True)
     summarize(pd.DataFrame(rows)).to_csv(out/"summary.csv",index=False)
+    summarize(pd.DataFrame(rows),strata=True).to_csv(out/"summary_by_stratum.csv",index=False)
     manifest.update(status="complete",completed_trials=len(rows))
     write_manifest()
 
