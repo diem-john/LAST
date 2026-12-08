@@ -1,5 +1,5 @@
 """Fixed-angle noisy execution on representative restoration instances."""
-import argparse, itertools, json, time
+import argparse, itertools, json, time, os
 from pathlib import Path
 import pandas as pd
 from grid.accelerated_qubo import build, energy
@@ -23,7 +23,11 @@ def noise_smoke(target):
     assert set(cudaq.sample(kernel,shots_count=32))=={"10"}
     model=cudaq.NoiseModel()
     model.add_all_qubit_channel("x",cudaq.AmplitudeDampingChannel(1.))
-    assert set(cudaq.sample(kernel,shots_count=32,noise_model=model))=={"00"}, "Amplitude damping inactive"
+    try:
+        damped=cudaq.sample(kernel,shots_count=32,noise_model=model)
+    except ValueError as exc:
+        raise RuntimeError(f"Noisy backend {target} failed; CUDAQ_BATCH_SIZE={os.environ.get('CUDAQ_BATCH_SIZE')}. Retry in a fresh process with CUDAQ_BATCH_SIZE=1 or use density-matrix-cpu.") from exc
+    assert set(damped)=={"00"}, "Amplitude damping inactive"
     kernel=cudaq.make_kernel()
     q=kernel.qalloc(2)
     kernel.x(q[0]);kernel.cx(q[0],q[1]);kernel.mz(q)
@@ -55,6 +59,8 @@ def main():
     out.mkdir(parents=True,exist_ok=True)
     if (out/"manifest.json").exists() or (out/"results.csv").exists():
         p.error("Use fresh output directory")
+    # Set before CUDA-Q import. Override explicitly to test batched execution.
+    if a.target=="nvidia": os.environ.setdefault("CUDAQ_BATCH_SIZE","1")
     noise_smoke(a.target)
     case=json.loads((ROOT/"data/electrical/ieee33bw_reference.json").read_text())
     profiles=json.loads((ROOT/"config/electrical_constraints.json").read_text())
@@ -66,6 +72,7 @@ def main():
     rates=list(itertools.product(["depolarization2","amplitude_damping"],a.rates))
     expected=len(states)*len(a.profiles)*len(a.budgets)*len(a.seeds)*len(a.mixers)*(1+len(rates))
     manifest=dict(vars(a),status="running",expected_trials=expected,environment=environment(a.target),
+        trajectory_batch_size=os.environ.get("CUDAQ_BATCH_SIZE"),
         channels={"depolarization2":"after every CX (two-qubit Kraus channel)",
                   "amplitude_damping":"after H, RX and uncontrolled X only; no idle/readout noise"},
         protocol="p=1 ideal optimization once per key and mixer; resample fixed optimized angles with noise; no noisy retraining; all reported final runs use noise_shots (including zero-error baseline); sampled candidates deduplicated and incumbent retained")
