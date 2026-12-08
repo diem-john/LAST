@@ -1,6 +1,7 @@
 """Independently validate QIQA warm/ring/SB retained dispatches with Pandapower."""
 import argparse, json, math
 from pathlib import Path
+from grid.qiqa_progress import progress_bar
 from importlib.metadata import version
 import pandas as pd
 from grid.joint_restoration import actions
@@ -39,6 +40,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--results",type=Path,nargs="+",required=True)
     p.add_argument("--output-dir",type=Path,required=True)
+    p.add_argument('--no-progress',action='store_true')
     a=p.parse_args()
     import pandapower
     out=a.output_dir
@@ -56,7 +58,9 @@ def main():
         if frame.mixer.eq("sb").any() and frame.loc[frame.mixer.eq("sb"),"penalty_scale"].nunique()!=1: p.error("Validate a single SB penalty configuration")
     if frame.empty or frame.duplicated(KEY).any():p.error("Empty or duplicate matched keys")
     rows=[];cache={}
+    bar=progress_bar(len(frame),"Independent NR validation",enabled=not a.no_progress,unit="record",leave=True)
     for r in frame.to_dict("records"):
+        bar.set_postfix_str(f"{r['state']} {r['mixer']} K={r['budget']} unique={len(cache)}",refresh=True)
         key=(r["state"],r["profile"],int(r["budget"]),r["solution"])
         passed=False;error=""
         try:
@@ -71,7 +75,9 @@ def main():
         rows.append(dict(**{k:r[k] for k in KEY},passed=bool(passed),error=error))
         pd.DataFrame(rows).to_csv(out/"validation.tmp",index=False)
         (out/"validation.tmp").replace(out/"validation.csv")
-        print(f"{len(rows)}/{len(frame)} {r['state']} {r['mixer']} passed={passed}",flush=True)
+        bar.update()
+        if a.no_progress: print(f"{len(rows)}/{len(frame)} {r['state']} {r['mixer']} passed={passed}",flush=True)
+    bar.close()
     df=pd.DataFrame(rows)
     s=df.groupby("mixer").passed.agg(trials="size",passed="sum").reset_index()
     s["failed"]=s.trials-s.passed
