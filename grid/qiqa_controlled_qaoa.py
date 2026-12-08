@@ -55,7 +55,7 @@ def decode_rank(counts, m, k, rank):
 
 def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
                       iterations=60, depth=1, target="nvidia", penalty_scale=1.,
-                      initial_bits=None):
+                      initial_bits=None, noise_rates=(), noise_shots=None):
     """Exact same gate conventions as original sampler; independent mixer/preparation.
     Timings are wall clock on the selected backend, not projected QPU times.
     """
@@ -128,6 +128,28 @@ def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
     prep_2q=4*len(prep)
     layer_1q=n+len(edges)+(n if mixer=="x" else 10*len(mix))
     layer_2q=2*len(edges)+4*len(mix)
+    noisy=[]
+    # Optimize only once without noise. Resample the fixed optimized angles.
+    # Separate models: two-qubit depolarization after CX; amplitude damping
+    # after H, RX and uncontrolled X, not virtual RZ or idle times.
+    for model,rate in noise_rates:
+        if not 0<=rate<=1: raise ValueError("Invalid channel probability")
+        ns=noise_shots or shots
+        cudaq.set_random_seed(seed)
+        noise=cudaq.NoiseModel()
+        if model=="depolarization2":
+            noise.add_all_qubit_channel("x",cudaq.Depolarization2(rate),1)
+        elif model=="amplitude_damping":
+            for gate in ("h","rx","x"):
+                noise.add_all_qubit_channel(gate,cudaq.AmplitudeDampingChannel(rate))
+        else: raise ValueError(model)
+        ts=time.perf_counter()
+        result=cudaq.sample(kernel,list(map(float,opt.x)),shots_count=ns,noise_model=noise)
+        nc={str(v):int(result.count(v)) for v in result}
+        if sum(nc.values())!=ns or any(len(v)!=n or set(v)-{"0","1"} for v in nc):
+            raise RuntimeError("Unexpected noisy measurement result")
+        noisy.append(dict(model=model,rate=rate,counts=nc,seconds=time.perf_counter()-ts))
+    extra=dict(noisy=noisy,optimized_angles=list(map(float,opt.x))) if noise_rates else {}
     return counts,dict(backend_seconds=backend_seconds,kernel_build_seconds=build_seconds,
         optimization_seconds=optimization_seconds,objective_sample_seconds=objective_sample_seconds,
         optimizer_other_seconds=optimization_seconds-objective_sample_seconds,
@@ -138,4 +160,4 @@ def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
         prep_exchanges=len(prep),mixer_exchanges_per_layer=len(mix),zz_per_layer=len(edges),
         source_1q_gates=prep_1q+depth*layer_1q,source_2q_gates=prep_2q+depth*layer_2q,
         serial_gate_depth_upper_bound=prep_1q+prep_2q+depth*(layer_1q+layer_2q),
-        prep_pairs=[[a,b] for a,b,_ in prep],mixer_pairs=mix)
+        prep_pairs=[[a,b] for a,b,_ in prep],mixer_pairs=mix,**extra)
