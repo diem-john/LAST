@@ -13,31 +13,40 @@ from scripts.run_qiqa_controlled_benchmark import environment
 ROOT=Path(__file__).resolve().parents[1]
 
 
-def noise_smoke(target):
+def noise_smoke(target, progress=False):
     import cudaq
     cudaq.set_target(target)
     cudaq.set_random_seed(42)
-    # Verify bit order and nontrivial channel activation at interior probabilities.
-    kernel=cudaq.make_kernel()
-    q=kernel.qalloc(2)
-    kernel.x(q[0]);kernel.mz(q)
-    assert set(cudaq.sample(kernel,shots_count=32))=={"10"}
-    model=cudaq.NoiseModel()
-    model.add_all_qubit_channel("x",cudaq.AmplitudeDampingChannel(.5))
-    try:
-        damped=cudaq.sample(kernel,shots_count=256,noise_model=model)
-    except ValueError as exc:
-        raise RuntimeError(f"Noisy backend {target} failed; CUDAQ_BATCH_SIZE={os.environ.get('CUDAQ_BATCH_SIZE')}. Test tensornet-mps or density-matrix-cpu in a fresh process.") from exc
-    assert set(damped)=={"00","10"}, "Amplitude damping inactive or invalid bit order"
-    assert .30<=damped.count("00")/256<=.70, "Amplitude damping inconsistent with p=0.5"
-    kernel=cudaq.make_kernel()
-    q=kernel.qalloc(2)
-    kernel.x(q[0]);kernel.cx(q[0],q[1]);kernel.mz(q)
-    assert set(cudaq.sample(kernel,shots_count=32))=={"11"}
-    model=cudaq.NoiseModel()
-    model.add_all_qubit_channel("x",cudaq.Depolarization2(.5),1)
-    counts=cudaq.sample(kernel,shots_count=128,noise_model=model)
-    assert len(set(counts))>1 and .10<=1-counts.count("11")/128<=.80, "Controlled-X depolarization inactive or inconsistent"
+    with progress_bar(4,f"Noise backend checks: {target}",enabled=progress,unit="check",leave=True) as bar:
+        # Verify bit order and nontrivial channel activation at interior probabilities.
+        kernel=cudaq.make_kernel()
+        q=kernel.qalloc(2)
+        kernel.x(q[0]);kernel.mz(q)
+        bar.set_postfix_str("single-qubit bit order",refresh=True)
+        assert set(cudaq.sample(kernel,shots_count=32))=={"10"}
+        bar.update()
+        bar.set_postfix_str("amplitude damping",refresh=True)
+        model=cudaq.NoiseModel()
+        model.add_all_qubit_channel("x",cudaq.AmplitudeDampingChannel(.5))
+        try:
+            damped=cudaq.sample(kernel,shots_count=256,noise_model=model)
+        except ValueError as exc:
+            raise RuntimeError(f"Noisy backend {target} failed; CUDAQ_BATCH_SIZE={os.environ.get('CUDAQ_BATCH_SIZE')}. Test tensornet-mps or density-matrix-cpu in a fresh process.") from exc
+        assert set(damped)=={"00","10"}, "Amplitude damping inactive or invalid bit order"
+        assert .30<=damped.count("00")/256<=.70, "Amplitude damping inconsistent with p=0.5"
+        bar.update()
+        bar.set_postfix_str("controlled-X bit order",refresh=True)
+        kernel=cudaq.make_kernel()
+        q=kernel.qalloc(2)
+        kernel.x(q[0]);kernel.cx(q[0],q[1]);kernel.mz(q)
+        assert set(cudaq.sample(kernel,shots_count=32))=={"11"}
+        bar.update()
+        bar.set_postfix_str("controlled-X depolarization",refresh=True)
+        model=cudaq.NoiseModel()
+        model.add_all_qubit_channel("x",cudaq.Depolarization2(.5),1)
+        counts=cudaq.sample(kernel,shots_count=128,noise_model=model)
+        assert len(set(counts))>1 and .10<=1-counts.count("11")/128<=.80, "Controlled-X depolarization inactive or inconsistent"
+        bar.update()
 
 
 def main():
@@ -68,7 +77,7 @@ def main():
     a.noise_target=a.noise_target or a.target
     if a.noise_target=="nvidia": os.environ.setdefault("CUDAQ_BATCH_SIZE","1")
     print(f'Checking noise channels on {a.noise_target}...',flush=True)
-    noise_smoke(a.noise_target)
+    noise_smoke(a.noise_target,progress=not a.no_progress)
     print('Noise channel checks passed; loading restoration data...',flush=True)
     case=json.loads((ROOT/"data/electrical/ieee33bw_reference.json").read_text())
     profiles=json.loads((ROOT/"config/electrical_constraints.json").read_text())
