@@ -60,7 +60,7 @@ def variants(suite, depths, scales):
 
 def summarize(frame, strata=False):
     frame=frame.copy()
-    for col in ("restored_kw","gain_kw"):
+    for col in ("restored_kw","gain_kw","quantum_seconds"):
         frame[col]=pd.to_numeric(frame[col],errors="raise")
     keys=(["profile","budget"] if strata else [])+["mixer","initialization","depth","penalty_scale"]
     data=frame.groupby(keys,dropna=False).agg(
@@ -75,6 +75,9 @@ def summarize(frame, strata=False):
         mean_eval_seconds=("evaluation_seconds","mean"),
         mean_overlap=("top_b_jaccard","mean"),
         optimum_seen_rate=("surrogate_optimum_seen","mean")).reset_index()
+    if "solver_seconds" in frame:
+        solver=frame.groupby(keys,dropna=False).solver_seconds.mean().rename("mean_solver_seconds").reset_index()
+        data=data.merge(solver,on=keys,validate="one_to_one")
     data["valid_shot_rate"]=data.valid_shots/data.final_shots
     data["electrical_candidate_rate"]=data.feasible_candidates/data.attempts.replace(0,np.nan)
     return data
@@ -98,7 +101,7 @@ def main():
     p.add_argument("--sb-steps",type=int,default=100)
     a=p.parse_args()
     if a.evaluations is None: a.evaluations=10 if a.suite in ("warm","sb") else 20
-    if min(a.budgets)<1 or max(a.budgets)>4 or a.max_actions<max(a.budgets) or min(a.depths)<1 or a.iterations<2*max(a.depths)+2 or min(a.penalty_scales)<=0 or a.evaluations<1 or a.shots<1:
+    if min(a.budgets)<1 or max(a.budgets)>4 or a.max_actions<max(a.budgets) or min(a.depths)<1 or a.iterations<2*max(a.depths)+2 or min(a.penalty_scales)<=0 or a.evaluations<1 or a.shots<1 or a.sb_steps<1:
         p.error("Invalid switching, optimizer or sampling configuration")
     out=a.output_dir
     out.mkdir(parents=True,exist_ok=True)
