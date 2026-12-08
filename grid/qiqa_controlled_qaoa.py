@@ -150,34 +150,36 @@ def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
         cudaq.set_target(execution_target)
         # Rebuild to avoid using a kernel compiled for a different backend.
         kernel=build_kernel()
-    for model,rate in noise_rates:
-        if not 0<=rate<=1: raise ValueError("Invalid channel probability")
-        ns=noise_shots or shots
-        cudaq.set_random_seed(seed)
-        noise=cudaq.NoiseModel()
-        if model=="depolarization2":
-            noise.add_all_qubit_channel("x",cudaq.Depolarization2(rate),1)
-        elif model=="amplitude_damping":
-            for gate in ("h","rx","x"):
-                noise.add_all_qubit_channel(gate,cudaq.AmplitudeDampingChannel(rate))
-        else: raise ValueError(model)
-        ts=time.perf_counter()
-        nc=Counter()
-        batches=0
-        label=f"{mixer} {model} p={rate:g}" if rate else f"{mixer} zero-error reference"
-        # Do not reseed between batches; preserve the configured shot total.
-        # Chunking changes call boundaries and possibly the RNG stream, not the noise model.
-        with progress_bar(ns,label,enabled=progress,position=2,unit="shot") as bar:
-            for batch in shot_batches(ns,noise_chunk_size if rate>0 else None):
-                result=cudaq.sample(kernel,list(map(float,opt.x)),shots_count=batch,**({"noise_model":noise} if rate>0 else {}))
-                partial={str(v):int(result.count(v)) for v in result}
-                if sum(partial.values())!=batch or any(len(v)!=n or set(v)-{"0","1"} for v in partial):
-                    raise RuntimeError("Unexpected noisy measurement result")
-                nc.update(partial)
-                batches+=1
-                bar.update(batch)
-        noisy.append(dict(model=model,rate=rate,counts=dict(nc),seconds=time.perf_counter()-ts,
-                          execution_target=execution_target,sample_batches=batches))
+    with progress_bar(len(noise_rates),f"{mixer} noise conditions",enabled=progress and bool(noise_rates),position=1,unit="condition") as conditions:
+        for model,rate in noise_rates:
+            if not 0<=rate<=1: raise ValueError("Invalid channel probability")
+            ns=noise_shots or shots
+            cudaq.set_random_seed(seed)
+            noise=cudaq.NoiseModel()
+            if model=="depolarization2":
+                noise.add_all_qubit_channel("x",cudaq.Depolarization2(rate),1)
+            elif model=="amplitude_damping":
+                for gate in ("h","rx","x"):
+                    noise.add_all_qubit_channel(gate,cudaq.AmplitudeDampingChannel(rate))
+            else: raise ValueError(model)
+            ts=time.perf_counter()
+            nc=Counter()
+            batches=0
+            label=f"{mixer} {model} p={rate:g}" if rate else f"{mixer} zero-error reference"
+            # Do not reseed between batches; preserve the configured shot total.
+            # Chunking changes call boundaries and possibly the RNG stream, not the noise model.
+            with progress_bar(ns,label,enabled=progress,position=2,unit="shot") as bar:
+                for batch in shot_batches(ns,noise_chunk_size if rate>0 else None):
+                    result=cudaq.sample(kernel,list(map(float,opt.x)),shots_count=batch,**({"noise_model":noise} if rate>0 else {}))
+                    partial={str(v):int(result.count(v)) for v in result}
+                    if sum(partial.values())!=batch or any(len(v)!=n or set(v)-{"0","1"} for v in partial):
+                        raise RuntimeError("Unexpected noisy measurement result")
+                    nc.update(partial)
+                    batches+=1
+                    bar.update(batch)
+            noisy.append(dict(model=model,rate=rate,counts=dict(nc),seconds=time.perf_counter()-ts,
+                              execution_target=execution_target,sample_batches=batches))
+            conditions.update()
     extra=dict(noisy=noisy,optimized_angles=list(map(float,opt.x)),optimization_target=target,noise_target=execution_target) if noise_rates else {}
     return counts,dict(backend_seconds=backend_seconds,kernel_build_seconds=build_seconds,
         optimization_seconds=optimization_seconds,objective_sample_seconds=objective_sample_seconds,
