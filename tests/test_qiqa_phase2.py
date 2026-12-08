@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from grid.accelerated_qubo import energy
+from grid.qiqa_progress import progress_bar, shot_batches
 from grid.qiqa_controlled_qaoa import penalized, decode_rank
 from grid.qiqa_simulated_bifurcation import coupling, sample_sb
 from scripts.consolidate_qiqa_results import compare, check_keys
@@ -70,13 +71,32 @@ def test_fixed_angle_noise_backend():
     _,stats=sample_controlled(l,q,2,"ring","warm",42,shots=64,iterations=10,
         target=target,initial_bits=[1,0,1,0],
         noise_rates=[("depolarization2",0.),("depolarization2",.05),("amplitude_damping",.05)],
-        noise_shots=128,noise_target=noise_target)
+        noise_shots=128,noise_target=noise_target,noise_chunk_size=32)
     assert stats["optimization_target"]==target
     assert stats["noise_target"]==noise_target
     assert len(stats["noisy"])==3
     for r in stats["noisy"]:
         assert sum(r["counts"].values())==128
         assert r["execution_target"]==noise_target
+        assert r["sample_batches"]==(1 if r["rate"]==0 else 4)
     assert all(s.count("1")==2 for s in stats["noisy"][0]["counts"])
     assert any(s.count("1")!=2 for s in stats["noisy"][1]["counts"])
     assert any(s.count("1")!=2 for s in stats["noisy"][2]["counts"])
+
+
+@pytest.mark.parametrize("shots,chunk,expected",[(64,16,[16]*4),(65,16,[16]*4+[1]),(3,16,[3]),(8,None,[8])])
+def test_exact_shot_batching(shots,chunk,expected):
+    assert list(shot_batches(shots,chunk))==expected
+    assert sum(shot_batches(shots,chunk))==shots
+
+
+@pytest.mark.parametrize("shots,chunk",[(0,16),(64,0),(64,-1)])
+def test_invalid_shot_batching(shots,chunk):
+    with pytest.raises(ValueError):
+        list(shot_batches(shots,chunk))
+
+
+def test_silent_progress():
+    with progress_bar(3,"test",enabled=False) as bar:
+        bar.set_postfix_str("working",refresh=True)
+        bar.update(3)
