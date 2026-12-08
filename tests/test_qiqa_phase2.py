@@ -56,4 +56,27 @@ def test_noisy_cudaq_channels():
     if os.environ.get("RUN_CUDAQ_INTEGRATION")!="1":
         pytest.skip("Set RUN_CUDAQ_INTEGRATION=1 to test noise channels")
     pytest.importorskip("cudaq")
-    noise_smoke(os.environ.get("CUDAQ_TEST_TARGET","nvidia"))
+    noise_smoke(os.environ.get("CUDAQ_NOISE_TEST_TARGET",os.environ.get("CUDAQ_TEST_TARGET","nvidia")))
+
+
+def test_fixed_angle_noise_backend():
+    if os.environ.get("RUN_CUDAQ_INTEGRATION")!="1":
+        pytest.skip("Set RUN_CUDAQ_INTEGRATION=1 to test noise execution")
+    pytest.importorskip("cudaq")
+    from grid.qiqa_controlled_qaoa import sample_controlled
+    target=os.environ.get("CUDAQ_TEST_TARGET","nvidia")
+    noise_target=os.environ.get("CUDAQ_NOISE_TEST_TARGET",target)
+    l=np.array([-1.,.2,0.,0.]);q=np.zeros((4,4))
+    _,stats=sample_controlled(l,q,2,"ring","warm",42,shots=64,iterations=10,
+        target=target,initial_bits=[1,0,1,0],
+        noise_rates=[("depolarization2",0.),("depolarization2",.05),("amplitude_damping",.05)],
+        noise_shots=128,noise_target=noise_target)
+    assert stats["optimization_target"]==target
+    assert stats["noise_target"]==noise_target
+    assert len(stats["noisy"])==3
+    for r in stats["noisy"]:
+        assert sum(r["counts"].values())==128
+        assert r["execution_target"]==noise_target
+    assert all(s.count("1")==2 for s in stats["noisy"][0]["counts"])
+    assert any(s.count("1")!=2 for s in stats["noisy"][1]["counts"])
+    assert any(s.count("1")!=2 for s in stats["noisy"][2]["counts"])
