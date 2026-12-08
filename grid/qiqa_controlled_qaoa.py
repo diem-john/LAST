@@ -55,7 +55,7 @@ def decode_rank(counts, m, k, rank):
 
 def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
                       iterations=60, depth=1, target="nvidia", penalty_scale=1.,
-                      initial_bits=None, noise_rates=(), noise_shots=None):
+                      initial_bits=None, noise_rates=(), noise_shots=None, noise_target=None):
     """Exact same gate conventions as original sampler; independent mixer/preparation.
     Timings are wall clock on the selected backend, not projected QPU times.
     """
@@ -75,29 +75,32 @@ def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
     cudaq.set_random_seed(seed)
     backend_seconds=time.perf_counter()-start
     start=time.perf_counter()
-    kernel,theta=cudaq.make_kernel(list)
-    qs=kernel.qalloc(n)
-    if initialization=="uniform":
-        for a in range(n): kernel.h(qs[a])
-    else:
-        for a in occupied: kernel.x(qs[a])
-    def exchange(a,b,angle):
-        for u in (a,b): kernel.h(qs[u])
-        kernel.cx(qs[a],qs[b]);kernel.rz(angle,qs[b]);kernel.cx(qs[a],qs[b])
-        for u in (a,b): kernel.h(qs[u])
-        for u in (a,b): kernel.rx(np.pi/2,qs[u])
-        kernel.cx(qs[a],qs[b]);kernel.rz(angle,qs[b]);kernel.cx(qs[a],qs[b])
-        for u in (a,b): kernel.rx(-np.pi/2,qs[u])
-    for a,b,angle in prep: exchange(a,b,angle)
-    for d in range(depth):
-        for a in range(n): kernel.rz(theta[2*d]*float(2*h[a]),qs[a])
-        for a,b in edges:
-            kernel.cx(qs[a],qs[b]);kernel.rz(theta[2*d]*float(2*j[a,b]),qs[b]);kernel.cx(qs[a],qs[b])
-        if mixer=="x":
-            for a in range(n): kernel.rx(theta[2*d+1]*2.,qs[a])
+    def build_kernel():
+        kernel,theta=cudaq.make_kernel(list)
+        qs=kernel.qalloc(n)
+        if initialization=="uniform":
+            for a in range(n): kernel.h(qs[a])
         else:
-            for a,b in mix: exchange(a,b,theta[2*d+1])
-    kernel.mz(qs)
+            for a in occupied: kernel.x(qs[a])
+        def exchange(a,b,angle):
+            for u in (a,b): kernel.h(qs[u])
+            kernel.cx(qs[a],qs[b]);kernel.rz(angle,qs[b]);kernel.cx(qs[a],qs[b])
+            for u in (a,b): kernel.h(qs[u])
+            for u in (a,b): kernel.rx(np.pi/2,qs[u])
+            kernel.cx(qs[a],qs[b]);kernel.rz(angle,qs[b]);kernel.cx(qs[a],qs[b])
+            for u in (a,b): kernel.rx(-np.pi/2,qs[u])
+        for a,b,angle in prep: exchange(a,b,angle)
+        for d in range(depth):
+            for a in range(n): kernel.rz(theta[2*d]*float(2*h[a]),qs[a])
+            for a,b in edges:
+                kernel.cx(qs[a],qs[b]);kernel.rz(theta[2*d]*float(2*j[a,b]),qs[b]);kernel.cx(qs[a],qs[b])
+            if mixer=="x":
+                for a in range(n): kernel.rx(theta[2*d+1]*2.,qs[a])
+            else:
+                for a,b in mix: exchange(a,b,theta[2*d+1])
+        kernel.mz(qs)
+        return kernel
+    kernel=build_kernel()
     build_seconds=time.perf_counter()-start
     calls=0
     objective_sample_seconds=0.
@@ -132,6 +135,11 @@ def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
     # Optimize only once without noise. Resample the fixed optimized angles.
     # Separate models: two-qubit depolarization after CX; amplitude damping
     # after H, RX and uncontrolled X, not virtual RZ or idle times.
+    execution_target=noise_target or target
+    if noise_rates and execution_target!=target:
+        cudaq.set_target(execution_target)
+        # Rebuild to avoid using a kernel compiled for a different backend.
+        kernel=build_kernel()
     for model,rate in noise_rates:
         if not 0<=rate<=1: raise ValueError("Invalid channel probability")
         ns=noise_shots or shots
@@ -148,8 +156,8 @@ def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
         nc={str(v):int(result.count(v)) for v in result}
         if sum(nc.values())!=ns or any(len(v)!=n or set(v)-{"0","1"} for v in nc):
             raise RuntimeError("Unexpected noisy measurement result")
-        noisy.append(dict(model=model,rate=rate,counts=nc,seconds=time.perf_counter()-ts))
-    extra=dict(noisy=noisy,optimized_angles=list(map(float,opt.x))) if noise_rates else {}
+        noisy.append(dict(model=model,rate=rate,counts=nc,seconds=time.perf_counter()-ts,execution_target=execution_target))
+    extra=dict(noisy=noisy,optimized_angles=list(map(float,opt.x)),optimization_target=target,noise_target=execution_target) if noise_rates else {}
     return counts,dict(backend_seconds=backend_seconds,kernel_build_seconds=build_seconds,
         optimization_seconds=optimization_seconds,objective_sample_seconds=objective_sample_seconds,
         optimizer_other_seconds=optimization_seconds-objective_sample_seconds,
