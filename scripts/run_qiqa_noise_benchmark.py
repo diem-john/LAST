@@ -1,6 +1,7 @@
 """Fixed-angle noisy execution on representative restoration instances."""
 import argparse, itertools, json, time, os
 from pathlib import Path
+from grid.qiqa_progress import progress_bar
 import pandas as pd
 from grid.accelerated_qubo import build, energy
 from grid.qiqa_controlled_qaoa import sample_controlled, decode_rank
@@ -54,8 +55,10 @@ def main():
     p.add_argument("--target",default="nvidia",help="Ideal optimization backend")
     p.add_argument("--noise-target",choices=["nvidia","tensornet-mps","density-matrix-cpu"],default=None,help="Fixed-angle execution backend (including zero-error baseline)")
     p.add_argument("--output-dir",type=Path,required=True)
+    p.add_argument('--noise-chunk-size',type=int,default=16,help='Completed noisy shots per progress update; use the full noise shot count for a single call')
+    p.add_argument('--no-progress',action='store_true',help='Disable tqdm displays without changing shot batching')
     a=p.parse_args()
-    if any(not 0<r<1 for r in a.rates) or a.noise_shots<1 or any(k not in (2,4) for k in a.budgets):
+    if any(not 0<r<1 for r in a.rates) or a.noise_shots<1 or a.noise_chunk_size<1 or any(k not in (2,4) for k in a.budgets):
         p.error("Invalid noise probabilities, shot count or switching budget")
     out=a.output_dir
     out.mkdir(parents=True,exist_ok=True)
@@ -64,7 +67,9 @@ def main():
     # Set before CUDA-Q import. Override explicitly to test batched execution.
     a.noise_target=a.noise_target or a.target
     if a.noise_target=="nvidia": os.environ.setdefault("CUDAQ_BATCH_SIZE","1")
+    print(f'Checking noise channels on {a.noise_target}...',flush=True)
     noise_smoke(a.noise_target)
+    print('Noise channel checks passed; loading restoration data...',flush=True)
     case=json.loads((ROOT/"data/electrical/ieee33bw_reference.json").read_text())
     profiles=json.loads((ROOT/"config/electrical_constraints.json").read_text())
     resources=[dict(r,grid_forming=True) for r in json.loads((ROOT/"config/bess_resources.json").read_text())["resources"]]
@@ -76,6 +81,7 @@ def main():
     expected=len(states)*len(a.profiles)*len(a.budgets)*len(a.seeds)*len(a.mixers)*(1+len(rates))
     manifest=dict(vars(a),status="running",expected_trials=expected,environment=environment(a.target),
         trajectory_batch_size=os.environ.get("CUDAQ_BATCH_SIZE"),
+        shot_batching="Noisy shots submitted in chunks, without explicit reseeding between chunks; zero-error reference remains one call. Timing includes sampling calls and progress reporting overhead.",
         optimization_target=a.target,execution_target=a.noise_target,
         backend_note="Same fixed-angle execution backend for both architectures and all error rates; sample time is simulator time, not hardware latency.",
         channels={"depolarization2":"after every CX (two-qubit Kraus channel)",
@@ -84,16 +90,19 @@ def main():
     def save_manifest(): (out/"manifest.json").write_text(json.dumps(manifest,indent=2,default=str))
     save_manifest()
     rows=[]
+    overall=progress_bar(expected,"Noise benchmark records",enabled=not a.no_progress,position=0,unit="record",leave=True)
     for row in states:
         state=str(row["outage_state_id"])
         failed=json.loads(row["representative_failed_branch_ids"])
         baseline=evaluate_configuration(case,failed)["energized_load_kw"]
         for profile,k in itertools.product(a.profiles,a.budgets):
+            overall.set_postfix_str(f"{state} {profile} K={k}: electrical seed",refresh=True)
             limits=profiles[profile]
             base=solve_physics_constrained(case,failed,limits,max_switches=min(2,k))
             initial_actions=[("close",i) for i in base["closed_tie_ids"]]+[("open",i) for i in base["opened_sectionalizing_ids"]]
             incumbent=evaluate_joint(case,failed,initial_actions,limits,resources,1,steps=20)
             if incumbent is None: raise RuntimeError("No feasible incumbent")
+            overall.set_postfix_str(f"{state} {profile} K={k}: QUBO construction",refresh=True)
             selected,l,q=build(case,failed,resources,1,k,10,required=initial_actions)
             m=len(selected)
             initial=tuple(sorted(selected.index(x) for x in initial_actions))
@@ -102,19 +111,24 @@ def main():
             for seed,mix in itertools.product(a.seeds,a.mixers):
                 # Same 512-shot baseline as noisy runs: zero depolarization
                 # channel is explicitly sampled with the same fixed parameters.
+                overall.set_postfix_str(f"{state} {profile} K={k} {mix} seed={seed}: optimize/sample",refresh=True)
                 _,stats=sample_controlled(l,q,k,mix,"warm",seed,a.shots,a.iterations,1,a.target,1.,
                     initial_bits=encode(initial,m,k).tolist(),
-                    noise_rates=[("depolarization2",0.)]+rates,noise_shots=a.noise_shots,noise_target=a.noise_target)
+                    noise_rates=[("depolarization2",0.)]+rates,noise_shots=a.noise_shots,noise_target=a.noise_target,
+                    progress=not a.no_progress,noise_chunk_size=a.noise_chunk_size)
                 for record in stats["noisy"]:
                     counts=record["counts"]
                     fraction,order=decode_rank(counts,m,k,rank)
                     proposals=[c for c in order if c!=initial][:a.evaluations]
                     best=incumbent;feasible=0
-                    for c in proposals:
-                        x=evaluate_joint(case,failed,[selected[i] for i in c],limits,resources,1,steps=20)
-                        if x is not None:
-                            feasible+=1
-                            if quality(x)>quality(best): best=x
+                    with progress_bar(len(proposals),f"{mix} {record['model']} p={record['rate']:g} electrical",
+                                      enabled=not a.no_progress,position=2,unit="candidate") as bar:
+                        for c in proposals:
+                            x=evaluate_joint(case,failed,[selected[i] for i in c],limits,resources,1,steps=20)
+                            if x is not None:
+                                feasible+=1
+                                if quality(x)>quality(best): best=x
+                            bar.update()
                     rows.append(dict(state=state,profile=profile,budget=k,seed=seed,mixer=mix,
                         optimization_target=a.target,execution_target=record["execution_target"],
                         noise_model="ideal" if record["rate"]==0 else record["model"],rate=record["rate"],
@@ -123,11 +137,14 @@ def main():
                         surrogate_optimum_seen=any(abs(rank[c]-optimum)<=1e-10 for c in order),
                         attempts=len(proposals),feasible_candidates=feasible,
                         restored_kw=best["served_kw"]-baseline,gain_kw=best["served_kw"]-incumbent["served_kw"],
-                        sample_seconds=record["seconds"],source_2q_gates=stats["source_2q_gates"],
+                        sample_seconds=record["seconds"],sample_batches=record["sample_batches"],source_2q_gates=stats["source_2q_gates"],
                         optimized_angles=json.dumps(stats["optimized_angles"]),solution=json.dumps(best)))
                     frame=pd.DataFrame(rows);frame.to_csv(out/"results.tmp",index=False)
                     (out/"results.tmp").replace(out/"results.csv")
-                    print(f"{len(rows)}/{expected} {state} {mix} {record['model']} {record['rate']} valid={fraction:.3f}",flush=True)
+                    overall.update()
+                    overall.set_postfix_str(f"{state} {mix} {record['model']} p={record['rate']:g} valid={fraction:.3f}",refresh=True)
+                    if a.no_progress: print(f"{len(rows)}/{expected} {state} {mix} {record['model']} {record['rate']} valid={fraction:.3f}",flush=True)
+    overall.close()
     frame=pd.DataFrame(rows)
     s=frame.groupby(["mixer","noise_model","rate"]).agg(trials=("state","size"),
        shots=("shots","sum"),valid_shots=("valid_shots","sum"),attempts=("attempts","sum"),
