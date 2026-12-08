@@ -144,7 +144,7 @@ def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
                 noise.add_all_qubit_channel(gate,cudaq.AmplitudeDampingChannel(rate))
         else: raise ValueError(model)
         ts=time.perf_counter()
-        result=cudaq.sample(kernel,list(map(float,opt.x)),shots_count=ns,noise_model=noise)
+        result=cudaq.sample(kernel,list(map(float,opt.x)),shots_count=ns,**({"noise_model":noise} if rate>0 else {}))
         nc={str(v):int(result.count(v)) for v in result}
         if sum(nc.values())!=ns or any(len(v)!=n or set(v)-{"0","1"} for v in nc):
             raise RuntimeError("Unexpected noisy measurement result")
