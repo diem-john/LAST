@@ -1,0 +1,141 @@
+"""Controlled QIQA ablations; original accelerated_qaoa remains unchanged."""
+import time
+from itertools import combinations
+import numpy as np
+from scipy.optimize import minimize
+from grid.accelerated_qubo import energy, ising
+
+
+def penalty_strength(l, q):
+    return float(1 + 2 * (np.abs(l).sum() + np.abs(q).sum()))
+
+
+def penalized(l, q, k, scale):
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError("Penalty scale must be positive and finite")
+    rho = scale * penalty_strength(l, q)
+    return l + rho * (1 - 2*k), q + np.triu(np.full(q.shape, 2*rho), 1)
+
+
+def edge_plan(n, mixer):
+    if mixer == "x":
+        return []
+    if mixer == "complete":
+        return list(combinations(range(n), 2))
+    if mixer == "ring":
+        return [(i, i+1) for i in range(n-1)] + ([(n-1, 0)] if n > 2 else [])
+    raise ValueError(mixer)
+
+
+def prep_plan(n, k, initialization, initial_bits=None):
+    if not 0 < k < n:
+        raise ValueError("Require 0 < K < n")
+    if initialization == "uniform":
+        return [], []
+    if initialization == "broad":
+        return list(range(n-k, n)), [(a,b,float(np.pi/4))
+            for a in range(n-k) for b in range(n-k,n)]
+    if initialization == "warm":
+        if initial_bits is None or len(initial_bits)!=n or any(x not in (0,1) for x in initial_bits) or sum(initial_bits)!=k:
+            raise ValueError("Warm initialization requires K occupied bits")
+        occupied = [a for a in range(n) if initial_bits[a]]
+        return occupied, [(a,b,float(np.pi/12)) for a in occupied
+                          for b in range(n) if not initial_bits[b]]
+    raise ValueError(initialization)
+
+
+def decode_rank(counts, m, k, rank):
+    if not counts or any(len(s)!=m+k or set(s)-{"0","1"} or c<=0 for s,c in counts.items()):
+        raise ValueError("Unexpected measurement data")
+    valid = sum(c for s,c in counts.items() if s.count("1")==k)
+    unique = {tuple(i for i in range(m) if s[i]=="1")
+              for s in counts if s.count("1")==k}
+    return valid/sum(counts.values()), sorted(unique, key=lambda c:(rank[c],c))
+
+
+def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
+                      iterations=60, depth=1, target="nvidia", penalty_scale=1.,
+                      initial_bits=None):
+    """Exact same gate conventions as original sampler; independent mixer/preparation.
+    Timings are wall clock on the selected backend, not projected QPU times.
+    """
+    if depth < 1 or shots < 1 or iterations < 2*depth+2:
+        raise ValueError("Invalid depth, shots or COBYLA budget")
+    if mixer != "x" and initialization == "uniform":
+        raise ValueError("XY requires a fixed-weight initial state")
+    n=len(l)
+    occupied, prep=prep_plan(n,k,initialization,initial_bits)
+    mix=edge_plan(n,mixer)
+    ll,qq=penalized(l,q,k,penalty_scale) if mixer=="x" else (l,q)
+    h,j=ising(ll,qq)
+    edges=[(a,b) for a,b in combinations(range(n),2) if abs(j[a,b])>1e-12]
+    start=time.perf_counter()
+    import cudaq
+    cudaq.set_target(target)
+    cudaq.set_random_seed(seed)
+    backend_seconds=time.perf_counter()-start
+    start=time.perf_counter()
+    kernel,theta=cudaq.make_kernel(list)
+    qs=kernel.qalloc(n)
+    if initialization=="uniform":
+        for a in range(n): kernel.h(qs[a])
+    else:
+        for a in occupied: kernel.x(qs[a])
+    def exchange(a,b,angle):
+        for u in (a,b): kernel.h(qs[u])
+        kernel.cx(qs[a],qs[b]);kernel.rz(angle,qs[b]);kernel.cx(qs[a],qs[b])
+        for u in (a,b): kernel.h(qs[u])
+        for u in (a,b): kernel.rx(np.pi/2,qs[u])
+        kernel.cx(qs[a],qs[b]);kernel.rz(angle,qs[b]);kernel.cx(qs[a],qs[b])
+        for u in (a,b): kernel.rx(-np.pi/2,qs[u])
+    for a,b,angle in prep: exchange(a,b,angle)
+    for d in range(depth):
+        for a in range(n): kernel.rz(theta[2*d]*float(2*h[a]),qs[a])
+        for a,b in edges:
+            kernel.cx(qs[a],qs[b]);kernel.rz(theta[2*d]*float(2*j[a,b]),qs[b]);kernel.cx(qs[a],qs[b])
+        if mixer=="x":
+            for a in range(n): kernel.rx(theta[2*d+1]*2.,qs[a])
+        else:
+            for a,b in mix: exchange(a,b,theta[2*d+1])
+    kernel.mz(qs)
+    build_seconds=time.perf_counter()-start
+    calls=0
+    objective_sample_seconds=0.
+    def draw(t):
+        nonlocal calls
+        calls+=1
+        result=cudaq.sample(kernel,list(map(float,t)),shots_count=shots)
+        counts={str(s):int(result.count(s)) for s in result}
+        if sum(counts.values())!=shots or any(len(s)!=n or set(s)-{"0","1"} for s in counts):
+            raise RuntimeError("Unexpected CUDA-Q sample result")
+        return counts
+    def objective(t):
+        nonlocal objective_sample_seconds
+        ts=time.perf_counter()
+        counts=draw(t)
+        objective_sample_seconds+=time.perf_counter()-ts
+        return sum(c*energy([int(v) for v in s],ll,qq) for s,c in counts.items())/shots
+    start=time.perf_counter()
+    opt=minimize(objective,np.random.default_rng(seed).uniform(.1,1.,2*depth),
+                 method="COBYLA",options={"maxiter":iterations})
+    optimization_seconds=time.perf_counter()-start
+    start=time.perf_counter()
+    counts=draw(opt.x)
+    final_sample_seconds=time.perf_counter()-start
+    # Source-level counts, before native compilation/routing; XX+YY uses four CX.
+    # Gate schedule depth upper bound treats every primitive gate as serial.
+    prep_1q=n if initialization=="uniform" else len(occupied)+10*len(prep)
+    prep_2q=4*len(prep)
+    layer_1q=n+len(edges)+(n if mixer=="x" else 10*len(mix))
+    layer_2q=2*len(edges)+4*len(mix)
+    return counts,dict(backend_seconds=backend_seconds,kernel_build_seconds=build_seconds,
+        optimization_seconds=optimization_seconds,objective_sample_seconds=objective_sample_seconds,
+        optimizer_other_seconds=optimization_seconds-objective_sample_seconds,
+        final_sample_seconds=final_sample_seconds,quantum_sample_calls=calls,
+        total_shots=calls*shots,optimizer_nfev=int(opt.nfev),
+        optimizer_success=bool(opt.success),optimizer_message=str(opt.message),
+        optimized_energy=float(opt.fun),rho=penalty_scale*penalty_strength(l,q) if mixer=="x" else 0.,
+        prep_exchanges=len(prep),mixer_exchanges_per_layer=len(mix),zz_per_layer=len(edges),
+        source_1q_gates=prep_1q+depth*layer_1q,source_2q_gates=prep_2q+depth*layer_2q,
+        serial_gate_depth_upper_bound=prep_1q+prep_2q+depth*(layer_1q+layer_2q),
+        prep_pairs=[[a,b] for a,b,_ in prep],mixer_pairs=mix)
