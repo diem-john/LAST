@@ -1,6 +1,7 @@
 """Reconstruct matched TSIS Tables I/II with original classical and new QIQA rows."""
 import argparse,json
 from pathlib import Path
+from grid.qiqa_progress import progress_bar
 import numpy as np
 import pandas as pd
 KEY=["state","profile","budget","seed"]
@@ -87,26 +88,39 @@ def main():
     p.add_argument("--old-validation",type=Path,nargs="+",required=True)
     p.add_argument("--new-validation",type=Path,nargs="+",required=True)
     p.add_argument("--output-dir",type=Path,required=True)
+    p.add_argument('--no-progress',action='store_true')
     a=p.parse_args()
     out=a.output_dir;out.mkdir(parents=True,exist_ok=True)
     if (out/"table_i.csv").exists():p.error("Use a fresh output directory")
+    bar=progress_bar(6,'Consolidating QIQA results',enabled=not a.no_progress,unit='stage',leave=True)
+    bar.set_postfix_str('loading and matching inputs',refresh=True)
     rows,methods=load(a.original,a.new)
+    bar.update()
+    bar.set_postfix_str('auditing independent validation',refresh=True)
     audit=validate_audit(rows,a.old_validation,a.new_validation)
     audit.to_csv(out/"validation_audit.csv",index=False)
     if (audit.missing+audit.failures).sum():raise SystemExit("Validation incomplete; see audit")
+    bar.update()
+    bar.set_postfix_str("building Tables I and II",refresh=True)
     table1=compare(rows,methods)
     table2=compare(rows[(rows.profile=="reference")&(rows.budget==2)],methods)
     table1.to_csv(out/"table_i.csv",index=False)
     table2.to_csv(out/"table_ii.csv",index=False)
+    bar.update()
+    bar.set_postfix_str("computing profile and budget strata",refresh=True)
     strata=[]
     for (p,k),g in rows.groupby(["profile","budget"]):
         s=compare(g,methods);s["profile"]=p;s["budget"]=k;strata.append(s)
     pd.concat(strata,ignore_index=True).to_csv(out/"all_strata.csv",index=False)
+    bar.update()
+    bar.set_postfix_str("summarizing runtime",refresh=True)
     timing_cols=["seed_seconds","setup_seconds","qubo_build_seconds","diagnostic_rank_seconds","solver_seconds",
                  "quantum_seconds","decode_seconds","evaluation_seconds","search_seconds","total_seconds",
                  "kernel_build_seconds","optimization_seconds","objective_sample_seconds","optimizer_other_seconds","final_sample_seconds"]
     timing_cols=[c for c in timing_cols if c in rows]
     rows.groupby(["campaign","method"])[timing_cols].mean().reset_index().to_csv(out/"timing.csv",index=False)
+    bar.update()
+    bar.set_postfix_str("pairwise comparisons and manifest",refresh=True)
     pair_rows=[]
     for name,g in rows.groupby("method"):
         ring=rows[rows.method.eq("xy_ring")]
@@ -121,6 +135,8 @@ def main():
     (out/"manifest.json").write_text(json.dumps(dict(status="complete",methods=methods,
         original=str(a.original),new=[str(f) for f in a.new],matched_keys=312,
         caveat="Stored runtimes are from separate campaigns, not a new simultaneous profiling run. Table II uses all 78 reference/K=2 keys, not a retrospectively selected equal-quality subset. Full-action Grid-MILP omitted because scope differs. Timing fields absent for older methods are not estimated."),indent=2))
+    bar.update()
+    bar.close()
     print("TABLE I\n"+table1.to_string(index=False)+"\nTABLE II\n"+table2.to_string(index=False))
 
 
