@@ -14,6 +14,12 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 def noise_smoke(target, progress=False):
+    if target in ("torch-cuda","torch-cpu"):
+        from grid.qiqa_torch_trajectories import smoke
+        with progress_bar(1,f"Statevector channel checks: {target}",enabled=progress,unit="check",leave=True) as bar:
+            smoke("cuda" if target=="torch-cuda" else "cpu")
+            bar.update()
+        return
     import cudaq
     cudaq.set_target(target)
     cudaq.set_random_seed(42)
@@ -62,10 +68,11 @@ def main():
     p.add_argument("--iterations",type=int,default=60)
     p.add_argument("--evaluations",type=int,default=10)
     p.add_argument("--target",default="nvidia",help="Ideal optimization backend")
-    p.add_argument("--noise-target",choices=["nvidia","tensornet-mps","density-matrix-cpu"],default=None,help="Fixed-angle execution backend (including zero-error baseline)")
+    p.add_argument("--noise-target",choices=["nvidia","tensornet-mps","density-matrix-cpu","torch-cuda","torch-cpu"],default=None,help="Fixed-angle execution backend (including zero-error baseline)")
     p.add_argument("--output-dir",type=Path,required=True)
     p.add_argument('--noise-chunk-size',type=int,default=16,help='Completed noisy shots per progress update; use the full noise shot count for a single call')
     p.add_argument('--no-progress',action='store_true',help='Disable tqdm displays without changing shot batching')
+    p.add_argument('--trajectory-precision',choices=['float32','float64'],default='float32')
     a=p.parse_args()
     if any(not 0<r<1 for r in a.rates) or a.noise_shots<1 or a.noise_chunk_size<1 or any(k not in (2,4) for k in a.budgets):
         p.error("Invalid noise probabilities, shot count or switching budget")
@@ -88,7 +95,14 @@ def main():
         p.error("Missing requested state")
     rates=list(itertools.product(["depolarization2","amplitude_damping"],a.rates))
     expected=len(states)*len(a.profiles)*len(a.budgets)*len(a.seeds)*len(a.mixers)*(1+len(rates))
-    manifest=dict(vars(a),status="running",expected_trials=expected,environment=environment(a.target),
+    trajectory_environment={}
+    if a.noise_target.startswith("torch-"):
+        import torch
+        trajectory_environment=dict(torch_version=torch.__version__,torch_cuda_version=torch.version.cuda,
+            device=torch.cuda.get_device_name() if a.noise_target=="torch-cuda" else "CPU",
+            precision=a.trajectory_precision,torch_threads=torch.get_num_threads())
+    manifest=dict(vars(a),status="running",expected_trials=expected,completed_trials=0,environment=environment(a.target),
+        trajectory_environment=trajectory_environment,
         trajectory_batch_size=os.environ.get("CUDAQ_BATCH_SIZE"),
         shot_batching="Noisy shots submitted in chunks, without explicit reseeding between chunks; zero-error reference remains one call. Timing includes sampling calls and progress reporting overhead.",
         optimization_target=a.target,execution_target=a.noise_target,
@@ -96,7 +110,9 @@ def main():
         channels={"depolarization2":"after every CX (two-qubit Kraus channel)",
                   "amplitude_damping":"after H, RX and uncontrolled X only; no idle/readout noise"},
         protocol="p=1 ideal optimization once per key and mixer; resample fixed optimized angles with noise; no noisy retraining; all reported final runs use noise_shots (including zero-error baseline); sampled candidates deduplicated and incumbent retained")
-    def save_manifest(): (out/"manifest.json").write_text(json.dumps(manifest,indent=2,default=str))
+    def save_manifest():
+        (out/"manifest.tmp").write_text(json.dumps(manifest,indent=2,default=str))
+        (out/"manifest.tmp").replace(out/"manifest.json")
     save_manifest()
     rows=[]
     overall=progress_bar(expected,"Noise benchmark records",enabled=not a.no_progress,position=0,unit="record",leave=True)
@@ -121,11 +137,7 @@ def main():
                 # Same 512-shot baseline as noisy runs: zero depolarization
                 # channel is explicitly sampled with the same fixed parameters.
                 overall.set_postfix_str(f"{state} {profile} K={k} {mix} seed={seed}: optimize/sample",refresh=True)
-                _,stats=sample_controlled(l,q,k,mix,"warm",seed,a.shots,a.iterations,1,a.target,1.,
-                    initial_bits=encode(initial,m,k).tolist(),
-                    noise_rates=[("depolarization2",0.)]+rates,noise_shots=a.noise_shots,noise_target=a.noise_target,
-                    progress=not a.no_progress,noise_chunk_size=a.noise_chunk_size)
-                for record in stats["noisy"]:
+                def save_condition(record,optimized_angles,source_2q_gates):
                     counts=record["counts"]
                     fraction,order=decode_rank(counts,m,k,rank)
                     proposals=[c for c in order if c!=initial][:a.evaluations]
@@ -146,13 +158,20 @@ def main():
                         surrogate_optimum_seen=any(abs(rank[c]-optimum)<=1e-10 for c in order),
                         attempts=len(proposals),feasible_candidates=feasible,
                         restored_kw=best["served_kw"]-baseline,gain_kw=best["served_kw"]-incumbent["served_kw"],
-                        sample_seconds=record["seconds"],sample_batches=record["sample_batches"],source_2q_gates=stats["source_2q_gates"],
-                        optimized_angles=json.dumps(stats["optimized_angles"]),solution=json.dumps(best)))
+                        sample_seconds=record["seconds"],sample_batches=record["sample_batches"],source_2q_gates=source_2q_gates,
+                        optimized_angles=json.dumps(optimized_angles),solution=json.dumps(best)))
                     frame=pd.DataFrame(rows);frame.to_csv(out/"results.tmp",index=False)
                     (out/"results.tmp").replace(out/"results.csv")
+                    manifest["completed_trials"]=len(rows)
+                    save_manifest()
                     overall.update()
                     overall.set_postfix_str(f"{state} {mix} {record['model']} p={record['rate']:g} valid={fraction:.3f}",refresh=True)
                     if a.no_progress: print(f"{len(rows)}/{expected} {state} {mix} {record['model']} {record['rate']} valid={fraction:.3f}",flush=True)
+                sample_controlled(l,q,k,mix,"warm",seed,a.shots,a.iterations,1,a.target,1.,
+                    initial_bits=encode(initial,m,k).tolist(),
+                    noise_rates=[("depolarization2",0.)]+rates,noise_shots=a.noise_shots,noise_target=a.noise_target,
+                    progress=not a.no_progress,noise_chunk_size=a.noise_chunk_size,
+                    trajectory_precision=a.trajectory_precision,noise_callback=save_condition)
     overall.close()
     frame=pd.DataFrame(rows)
     s=frame.groupby(["mixer","noise_model","rate"]).agg(trials=("state","size"),
