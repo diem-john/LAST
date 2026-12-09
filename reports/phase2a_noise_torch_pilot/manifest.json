@@ -1,0 +1,99 @@
+{
+  "states": [
+    "0009"
+  ],
+  "profiles": [
+    "reference"
+  ],
+  "budgets": [
+    2
+  ],
+  "seeds": [
+    42
+  ],
+  "mixers": [
+    "complete",
+    "ring"
+  ],
+  "rates": [
+    0.0001,
+    0.001,
+    0.005,
+    0.01
+  ],
+  "shots": 2048,
+  "noise_shots": 512,
+  "iterations": 60,
+  "evaluations": 10,
+  "target": "nvidia",
+  "noise_target": "torch-cuda",
+  "output_dir": "reports/qiqa/phase2a_noise_torch_pilot",
+  "noise_chunk_size": 128,
+  "no_progress": false,
+  "trajectory_precision": "float32",
+  "status": "complete",
+  "expected_trials": 18,
+  "completed_trials": 18,
+  "environment": {
+    "platform": "Linux-5.15.0-100-generic-x86_64-with-glibc2.31",
+    "python": "3.11.16",
+    "cpu": "Architecture:                       x86_64\nCPU op-mode(s):                     32-bit, 64-bit\nByte Order:                         Little Endian\nAddress sizes:                      46 bits physical, 48 bits virtual\nCPU(s):                             16\nOn-line CPU(s) list:                0-15\nThread(s) per core:                 2\nCore(s) per socket:                 8\nSocket(s):                          1\nNUMA node(s):                       1\nVendor ID:                          GenuineIntel\nCPU family:                         6\nModel:                              85\nModel name:                         Intel(R) Xeon(R) W-2245 CPU @ 3.90GHz\nStepping:                           7\nCPU MHz:                            4499.999\nCPU max MHz:                        4700.0000\nCPU min MHz:                        1200.0000\nBogoMIPS:                           7799.87\nVirtualization:                     VT-x\nL1d cache:                          256 KiB\nL1i cache:                          256 KiB\nL2 cache:                           8 MiB\nL3 cache:                           16.5 MiB\nNUMA node0 CPU(s):                  0-15\nVulnerability Gather data sampling: Mitigation; Microcode\nVulnerability Itlb multihit:        KVM: Mitigation: VMX disabled\nVulnerability L1tf:                 Not affected\nVulnerability Mds:                  Not affected\nVulnerability Meltdown:             Not affected\nVulnerability Mmio stale data:      Mitigation; Clear CPU buffers; SMT vulnerable\nVulnerability Retbleed:             Mitigation; Enhanced IBRS\nVulnerability Spec rstack overflow: Not affected\nVulnerability Spec store bypass:    Mitigation; Speculative Store Bypass disabled via prctl and seccomp\nVulnerability Spectre v1:           Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:           Mitigation; Enhanced IBRS, IBPB conditional, RSB filling, PBRSB-eIBRS SW sequence\nVulnerability Srbds:                Not affected\nVulnerability Tsx async abort:      Mitigation; TSX disabled\nFlags:                              fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc art arch_perfmon pebs bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf pni pclmulqdq dtes64 monitor ds_cpl vmx smx est tm2 ssse3 sdbg fma cx16 xtpr pdcm pcid dca sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch cpuid_fault epb cat_l3 cdp_l3 invpcid_single intel_ppin ssbd mba ibrs ibpb stibp ibrs_enhanced tpr_shadow vnmi flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid cqm mpx rdt_a avx512f avx512dq rdseed adx smap clflushopt clwb intel_pt avx512cd avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves cqm_llc cqm_occup_llc cqm_mbm_total cqm_mbm_local dtherm ida arat pln pts hwp hwp_act_window hwp_epp hwp_pkg_req avx512_vnni md_clear flush_l1d arch_capabilities",
+    "memory": "total        used        free      shared  buff/cache   available\nMem:    50171584512 10658881536  8878796800    63926272 30633906176 38833913856\nSwap:    2147479552     2646016  2144833536",
+    "gpu": "index, name, driver_version, memory.total [MiB]\n0, NVIDIA GeForce RTX 2080 Ti, 550.54.14, 11264 MiB\n1, NVIDIA GeForce RTX 2080 Ti, 550.54.14, 11264 MiB\n2, NVIDIA GeForce RTX 2080 Ti, 550.54.14, 11264 MiB",
+    "cuda_toolkit": "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2024 NVIDIA Corporation\nBuilt on Tue_Feb_27_16:19:38_PST_2024\nCuda compilation tools, release 12.4, V12.4.99\nBuild cuda_12.4.r12.4/compiler.33961263_0",
+    "nvidia_smi": "Wed Dec  9 12:16:05 2026       \n+-----------------------------------------------------------------------------------------+\n| NVIDIA-SMI 550.54.14              Driver Version: 550.54.14      CUDA Version: 12.4     |\n|-----------------------------------------+------------------------+----------------------+\n| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |\n| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |\n|                                         |                        |               MIG M. |\n|=========================================+========================+======================|\n|   0  NVIDIA GeForce RTX 2080 Ti     Off |   00000000:17:00.0  On |                  N/A |\n| 52%   84C    P2            116W /  250W |    9026MiB /  11264MiB |     96%      Default |\n|                                         |                        |                  N/A |\n+-----------------------------------------+------------------------+----------------------+\n|   1  NVIDIA GeForce RTX 2080 Ti     Off |   00000000:65:00.0  On |                  N/A |\n| 39%   64C    P0             84W /  250W |     513MiB /  11264MiB |      2%      Default |\n|                                         |                        |                  N/A |\n+-----------------------------------------+------------------------+----------------------+\n|   2  NVIDIA GeForce RTX 2080 Ti     Off |   00000000:B3:00.0 Off |                  N/A |\n| 31%   51C    P2             55W /  250W |     193MiB /  11264MiB |      1%      Default |\n|                                         |                        |                  N/A |\n+-----------------------------------------+------------------------+----------------------+\n                                                                                         \n+-----------------------------------------------------------------------------------------+\n| Processes:                                                                              |\n|  GPU   GI   CI        PID   Type   Process name                              GPU Memory |\n|        ID   ID                                                               Usage      |\n|=========================================================================================|\n|    0   N/A  N/A      1733      G   /usr/lib/xorg/Xorg                             22MiB |\n|    0   N/A  N/A      2639      G   /usr/lib/xorg/Xorg                             53MiB |\n|    0   N/A  N/A    244327      C   python                                       8946MiB |\n|    1   N/A  N/A      1733      G   /usr/lib/xorg/Xorg                             70MiB |\n|    1   N/A  N/A      2639      G   /usr/lib/xorg/Xorg                            248MiB |\n|    1   N/A  N/A      2767      G   /usr/bin/gnome-shell                           47MiB |\n|    1   N/A  N/A    235901      G   /usr/lib/firefox/firefox                      132MiB |\n|    1   N/A  N/A    255520      G   /usr/bin/nvidia-settings                        0MiB |\n|    2   N/A  N/A      1733      G   /usr/lib/xorg/Xorg                              4MiB |\n|    2   N/A  N/A      2639      G   /usr/lib/xorg/Xorg                              4MiB |\n|    2   N/A  N/A    259955      C   python                                        180MiB |\n+-----------------------------------------------------------------------------------------+",
+    "git_commit": "c565f5310e19a36bd9544035998c42467a3fb636",
+    "packages": {
+      "cudaq": "0.16.0",
+      "cuda-quantum": null,
+      "numpy": "2.4.6",
+      "scipy": "1.17.1",
+      "highspy": null,
+      "pandas": "3.1.0",
+      "pandapower": null
+    },
+    "target": "nvidia",
+    "process_cpu_affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "threads": {
+      "OMP_NUM_THREADS": null,
+      "MKL_NUM_THREADS": null,
+      "OPENBLAS_NUM_THREADS": null,
+      "CUDA_VISIBLE_DEVICES": "2",
+      "NUMEXPR_NUM_THREADS": null
+    }
+  },
+  "trajectory_environment": {
+    "torch_version": "2.6.0+cu124",
+    "torch_cuda_version": "12.4",
+    "device": "NVIDIA GeForce RTX 2080 Ti",
+    "precision": "float32",
+    "torch_threads": 8
+  },
+  "trajectory_batch_size": null,
+  "shot_batching": "Noisy shots submitted in chunks, without explicit reseeding between chunks; zero-error reference remains one call. Timing includes sampling calls and progress reporting overhead.",
+  "optimization_target": "nvidia",
+  "execution_target": "torch-cuda",
+  "backend_note": "Same fixed-angle execution backend for both architectures and all error rates; sample time is simulator time, not hardware latency.",
+  "channels": {
+    "depolarization2": "after every CX (two-qubit Kraus channel)",
+    "amplitude_damping": "after H, RX and uncontrolled X only; no idle/readout noise"
+  },
+  "protocol": "p=1 ideal optimization once per key and mixer; resample fixed optimized angles with noise; no noisy retraining; all reported final runs use noise_shots (including zero-error baseline); sampled candidates deduplicated and incumbent retained"
+}

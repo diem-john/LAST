@@ -1,0 +1,7 @@
+mixer,noise_model,rate,trials,shots,valid_shots,attempts,feasible_candidates,optimum_seen_rate,mean_restored_kw,mean_gain_kw,mean_sample_seconds,valid_shot_rate,electrical_candidate_rate
+complete,amplitude_damping,0.01,1,64,22,10,10,1.0,480.0,115.0,0.4235136709176004,0.34375,1.0
+complete,depolarization2,0.01,1,64,13,10,9,1.0,480.0,115.0,0.19280607299879193,0.203125,0.9
+complete,ideal,0.0,1,64,64,10,10,1.0,480.0,115.0,0.058216249803081155,1.0,1.0
+ring,amplitude_damping,0.01,1,64,33,10,10,0.0,365.0,0.0,0.15894324495457113,0.515625,1.0
+ring,depolarization2,0.01,1,64,31,10,10,1.0,480.0,115.0,0.07655435311608016,0.484375,1.0
+ring,ideal,0.0,1,64,64,10,10,1.0,480.0,115.0,0.02218457590788603,1.0,1.0
