@@ -1,0 +1,20 @@
+{
+  "status": "complete",
+  "records": 936,
+  "unique_dispatches": 108,
+  "record_keys": [
+    "state",
+    "profile",
+    "budget",
+    "seed",
+    "mixer"
+  ],
+  "noise_campaign": false,
+  "pandapower": "3.5.6",
+  "scipy": "1.17.1",
+  "inputs": [
+    "reports/phase1_ring/results.csv",
+    "reports/qiqa/phase2d_sb/results.csv"
+  ],
+  "validation": "stored topology and dispatch, BFS/independent Pandapower NR; not reoptimization"
+}

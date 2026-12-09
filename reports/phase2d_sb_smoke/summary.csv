@@ -1,0 +1,2 @@
+mixer,initialization,depth,penalty_scale,trials,valid_shot_mean,valid_shots,final_shots,attempts,feasible_candidates,solved_trials,mean_restored_kw,mean_gain_kw,mean_seconds,mean_quantum_seconds,mean_eval_seconds,mean_overlap,optimum_seen_rate,mean_solver_seconds,valid_shot_rate,electrical_candidate_rate
+sb,independent,1,1.0,4,0.123046875,126,1024,40,38,4,410.0,0.0,0.30955137964338064,,0.12021873227786273,0.08823529411764706,0.0,0.003680656955111772,0.123046875,0.95

@@ -1,0 +1,21 @@
+{
+  "status": "complete",
+  "methods": [
+    "qubo",
+    "random",
+    "greedy",
+    "xy_warm",
+    "milp_qubo",
+    "milp_grid",
+    "xy_complete_new",
+    "xy_ring",
+    "simulated_bifurcation"
+  ],
+  "original": "reports/ibtracs/milp_comparison/combined_results.csv",
+  "new": [
+    "reports/phase1_ring/results.csv",
+    "reports/qiqa/phase2d_sb/results.csv"
+  ],
+  "matched_keys": 312,
+  "caveat": "Stored runtimes are from separate campaigns, not a new simultaneous profiling run. Table II uses all 78 reference/K=2 keys, not a retrospectively selected equal-quality subset. Full-action Grid-MILP omitted because scope differs. Timing fields absent for older methods are not estimated."
+}

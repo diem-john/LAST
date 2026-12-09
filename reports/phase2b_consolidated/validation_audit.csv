@@ -1,0 +1,10 @@
+method,trials,records,passes,missing,failures
+greedy,312,312,312,0,0
+milp_grid,312,312,312,0,0
+milp_qubo,312,312,312,0,0
+qubo,312,312,312,0,0
+random,312,312,312,0,0
+simulated_bifurcation,312,312,312,0,0
+xy_complete_new,312,312,312,0,0
+xy_ring,312,312,312,0,0
+xy_warm,312,312,312,0,0

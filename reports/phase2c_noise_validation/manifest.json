@@ -1,0 +1,21 @@
+{
+  "status": "complete",
+  "records": 162,
+  "unique_dispatches": 7,
+  "record_keys": [
+    "state",
+    "profile",
+    "budget",
+    "seed",
+    "mixer",
+    "noise_model",
+    "rate"
+  ],
+  "noise_campaign": true,
+  "pandapower": "3.5.6",
+  "scipy": "1.17.1",
+  "inputs": [
+    "reports/qiqa/phase2a_noise_torch/results.csv"
+  ],
+  "validation": "stored topology and dispatch, BFS/independent Pandapower NR; not reoptimization"
+}
