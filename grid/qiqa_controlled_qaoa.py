@@ -58,7 +58,7 @@ def decode_rank(counts, m, k, rank):
 def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
                       iterations=60, depth=1, target="nvidia", penalty_scale=1.,
                       initial_bits=None, noise_rates=(), noise_shots=None, noise_target=None,
-                      progress=False, noise_chunk_size=None):
+                      progress=False, noise_chunk_size=None, noise_callback=None, trajectory_precision='float32'):
     """Exact same gate conventions as original sampler; independent mixer/preparation.
     Timings are wall clock on the selected backend, not projected QPU times.
     """
@@ -78,29 +78,36 @@ def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
     cudaq.set_random_seed(seed)
     backend_seconds=time.perf_counter()-start
     start=time.perf_counter()
+    def emit_circuit(emit,theta):
+        # Single gate sequence shared by CUDA-Q and the batched trajectory simulator.
+        if initialization=="uniform":
+            for a in range(n): emit("h",a)
+        else:
+            for a in occupied: emit("x",a)
+        def exchange(a,b,angle):
+            for u in (a,b): emit("h",u)
+            emit("cx",a,b);emit("rz",b,angle=angle);emit("cx",a,b)
+            for u in (a,b): emit("h",u)
+            for u in (a,b): emit("rx",u,angle=np.pi/2)
+            emit("cx",a,b);emit("rz",b,angle=angle);emit("cx",a,b)
+            for u in (a,b): emit("rx",u,angle=-np.pi/2)
+        for a,b,angle in prep: exchange(a,b,angle)
+        for d in range(depth):
+            for a in range(n): emit("rz",a,angle=theta[2*d]*float(2*h[a]))
+            for a,b in edges:
+                emit("cx",a,b);emit("rz",b,angle=theta[2*d]*float(2*j[a,b]));emit("cx",a,b)
+            if mixer=="x":
+                for a in range(n): emit("rx",a,angle=theta[2*d+1]*2.)
+            else:
+                for a,b in mix: exchange(a,b,theta[2*d+1])
     def build_kernel():
         kernel,theta=cudaq.make_kernel(list)
         qs=kernel.qalloc(n)
-        if initialization=="uniform":
-            for a in range(n): kernel.h(qs[a])
-        else:
-            for a in occupied: kernel.x(qs[a])
-        def exchange(a,b,angle):
-            for u in (a,b): kernel.h(qs[u])
-            kernel.cx(qs[a],qs[b]);kernel.rz(angle,qs[b]);kernel.cx(qs[a],qs[b])
-            for u in (a,b): kernel.h(qs[u])
-            for u in (a,b): kernel.rx(np.pi/2,qs[u])
-            kernel.cx(qs[a],qs[b]);kernel.rz(angle,qs[b]);kernel.cx(qs[a],qs[b])
-            for u in (a,b): kernel.rx(-np.pi/2,qs[u])
-        for a,b,angle in prep: exchange(a,b,angle)
-        for d in range(depth):
-            for a in range(n): kernel.rz(theta[2*d]*float(2*h[a]),qs[a])
-            for a,b in edges:
-                kernel.cx(qs[a],qs[b]);kernel.rz(theta[2*d]*float(2*j[a,b]),qs[b]);kernel.cx(qs[a],qs[b])
-            if mixer=="x":
-                for a in range(n): kernel.rx(theta[2*d+1]*2.,qs[a])
-            else:
-                for a,b in mix: exchange(a,b,theta[2*d+1])
+        def emit(name,a,b=None,angle=0.):
+            if name=="cx": kernel.cx(qs[a],qs[b])
+            elif name in ("rx","rz"): getattr(kernel,name)(angle,qs[a])
+            else: getattr(kernel,name)(qs[a])
+        emit_circuit(emit,theta)
         kernel.mz(qs)
         return kernel
     kernel=build_kernel()
@@ -146,7 +153,14 @@ def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
     # Separate models: two-qubit depolarization after CX; amplitude damping
     # after H, RX and uncontrolled X, not virtual RZ or idle times.
     execution_target=noise_target or target
-    if noise_rates and execution_target!=target:
+    trajectory=None
+    if noise_rates and execution_target in ('torch-cuda','torch-cpu'):
+        from grid.qiqa_torch_trajectories import Trajectories
+        gates=[]
+        def record_gate(name,a,b=None,angle=0.): gates.append((name,a,b,float(angle)))
+        emit_circuit(record_gate,opt.x)
+        trajectory=Trajectories(n,gates,'cuda' if execution_target=='torch-cuda' else 'cpu',trajectory_precision)
+    elif noise_rates and execution_target!=target:
         cudaq.set_target(execution_target)
         # Rebuild to avoid using a kernel compiled for a different backend.
         kernel=build_kernel()
@@ -154,14 +168,17 @@ def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
         for model,rate in noise_rates:
             if not 0<=rate<=1: raise ValueError("Invalid channel probability")
             ns=noise_shots or shots
-            cudaq.set_random_seed(seed)
-            noise=cudaq.NoiseModel()
-            if model=="depolarization2":
-                noise.add_all_qubit_channel("x",cudaq.Depolarization2(rate),1)
-            elif model=="amplitude_damping":
-                for gate in ("h","rx","x"):
-                    noise.add_all_qubit_channel(gate,cudaq.AmplitudeDampingChannel(rate))
-            else: raise ValueError(model)
+            if model not in ("depolarization2","amplitude_damping"): raise ValueError(model)
+            if trajectory is not None:
+                rng,gen=trajectory.generators(seed)
+            else:
+                cudaq.set_random_seed(seed)
+                noise=cudaq.NoiseModel()
+                if model=="depolarization2":
+                    noise.add_all_qubit_channel("x",cudaq.Depolarization2(rate),1)
+                else:
+                    for gate in ("h","rx","x"):
+                        noise.add_all_qubit_channel(gate,cudaq.AmplitudeDampingChannel(rate))
             ts=time.perf_counter()
             nc=Counter()
             batches=0
@@ -170,8 +187,11 @@ def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
             # Chunking changes call boundaries and possibly the RNG stream, not the noise model.
             with progress_bar(ns,label,enabled=progress,position=2,unit="shot") as bar:
                 for batch in shot_batches(ns,noise_chunk_size if rate>0 else None):
-                    result=cudaq.sample(kernel,list(map(float,opt.x)),shots_count=batch,**({"noise_model":noise} if rate>0 else {}))
-                    partial={str(v):int(result.count(v)) for v in result}
+                    if trajectory is not None:
+                        partial=trajectory.sample(batch,model,rate,rng,gen)
+                    else:
+                        result=cudaq.sample(kernel,list(map(float,opt.x)),shots_count=batch,**({"noise_model":noise} if rate>0 else {}))
+                        partial={str(v):int(result.count(v)) for v in result}
                     if sum(partial.values())!=batch or any(len(v)!=n or set(v)-{"0","1"} for v in partial):
                         raise RuntimeError("Unexpected noisy measurement result")
                     nc.update(partial)
@@ -179,6 +199,8 @@ def sample_controlled(l, q, k, mixer, initialization, seed, shots=2048,
                     bar.update(batch)
             noisy.append(dict(model=model,rate=rate,counts=dict(nc),seconds=time.perf_counter()-ts,
                               execution_target=execution_target,sample_batches=batches))
+            if noise_callback is not None:
+                noise_callback(noisy[-1],list(map(float,opt.x)),prep_2q+depth*layer_2q)
             conditions.update()
     extra=dict(noisy=noisy,optimized_angles=list(map(float,opt.x)),optimization_target=target,noise_target=execution_target) if noise_rates else {}
     return counts,dict(backend_seconds=backend_seconds,kernel_build_seconds=build_seconds,
